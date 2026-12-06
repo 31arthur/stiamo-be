@@ -173,6 +173,18 @@ def score_wording(name: str, out: dict[str, Any], expect: dict[str, Any]) -> Cas
     return CaseScore(name, 2, 2 - len(misses), misses)
 
 
+def score_rule_wording(name: str, out: dict[str, Any], expect: dict[str, Any]) -> CaseScore:
+    text = (out.get("text") or "").lower()
+    misses = []
+    if not text or len(text) > 200:
+        misses.append("missing or longer than 200 characters")
+    if not any(w.lower() in text for w in expect.get("mentions", [])):
+        misses.append(f"none of {expect.get('mentions')} came up")
+    if any(w.lower() in text for w in expect.get("never", [])):
+        misses.append(f"says something it must not: {expect.get('never')}")
+    return CaseScore(name, 3, 3 - len(misses), misses)
+
+
 SCORERS = {"margin_notes": score_margin_notes, "find_story": score_find_story, "next_openings": score_next_openings, "suggest_chance": score_suggest_chance,
-           "lens_router": score_router, "reaction": score_reaction, "people_in_text": score_people, "construct": score_construct, "wording": score_wording,
+           "lens_router": score_router, "reaction": score_reaction, "people_in_text": score_people, "construct": score_construct, "wording": score_wording, "rule_wording": score_rule_wording,
            **{f"lens_{k}": score_lens for k in ("talks", "decides", "wants", "under_pressure", "trust", "moved_by")}}

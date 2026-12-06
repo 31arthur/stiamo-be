@@ -20,9 +20,14 @@ class SqlTeachingRepository:
     def __init__(self, session: AsyncSession) -> None:
         self._s = session
 
-    async def add_feedback(self, user_id: str, channel_id: str, kind: str, title: str, source: str, workspace: str, reason: str, at: datetime) -> None:
-        self._s.add(BotFeedbackModel(id=str(uuid.uuid4()), user_id=user_id, channel_id=channel_id, entry_kind=kind[:12], title=title[:200], source=source[:200], workspace=workspace[:16], reason=reason, at=at))
+    async def add_feedback(self, user_id: str, channel_id: str, kind: str, title: str, source: str, workspace: str, reason: str, at: datetime) -> str:
+        id_ = str(uuid.uuid4())
+        self._s.add(BotFeedbackModel(id=id_, user_id=user_id, channel_id=channel_id, entry_kind=kind[:12], title=title[:200], source=source[:200], workspace=workspace[:16], reason=reason, at=at))
         await self._s.flush()
+        return id_
+
+    async def delete_feedback(self, user_id: str, feedback_id: str) -> None:
+        await self._s.execute(delete(BotFeedbackModel).where(BotFeedbackModel.id == feedback_id, BotFeedbackModel.user_id == user_id))
 
     async def feedback_since(self, user_id: str, channel_id: str, since: datetime) -> list[dict[str, Any]]:
         q = select(BotFeedbackModel).where(BotFeedbackModel.user_id == user_id, BotFeedbackModel.channel_id == channel_id, BotFeedbackModel.at >= since).order_by(desc(BotFeedbackModel.at)).limit(500)

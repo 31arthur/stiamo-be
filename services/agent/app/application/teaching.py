@@ -13,9 +13,11 @@ from typing import Any
 
 from stiamo_common.errors import NotFound, ValidationFailed
 
-from app.application.ports import ProposalRepository
-from app.application.services import Who
-from app.domain.teaching import REASONS, prompt_section, minutes_between, propose
+from app.application.aijobs import job_key, runner_for
+from app.application.ports import LlmClient, ProposalRepository, SettingsRepository
+from app.application.services import Who, selection_of
+from app.domain.teaching import REASONS, minutes_between, prompt_section, propose
+from app.domain.teaching_jobs import RULE_WORDING
 from app.infrastructure.db.teaching import SqlTeachingRepository
 
 WINDOW = timedelta(days=30)
@@ -27,19 +29,49 @@ def _view(r: dict[str, Any]) -> dict[str, Any]:
 
 
 class TeachingService:
-    def __init__(self, repo: SqlTeachingRepository, proposals: ProposalRepository, now: Callable[[], datetime] = lambda: datetime.now(UTC)) -> None:
-        self._repo, self._proposals, self._now = repo, proposals, now
+    def __init__(self, repo: SqlTeachingRepository, proposals: ProposalRepository, now: Callable[[], datetime] = lambda: datetime.now(UTC), settings: SettingsRepository | None = None, llm: Callable[[str, str], LlmClient] | None = None) -> None:
+        self._repo, self._proposals, self._now, self._settings, self._llm = repo, proposals, now, settings, llm
 
     async def record(self, who: Who, channel_id: str, line: dict[str, Any], reason: str) -> dict[str, Any] | None:
         """Keeps why a line was taken off a desk. Returns the rule this proposes, if it proposes one."""
+        return (await self.record_step(who, channel_id, line, reason))[0]
+
+    async def record_step(self, who: Who, channel_id: str, line: dict[str, Any], reason: str) -> tuple[dict[str, Any] | None, dict[str, Any]]:
+        """Keeps why a line was taken off a desk. Returns the rule this proposes, if it proposes one, and the step that takes it all back."""
         if reason not in REASONS:
             raise ValidationFailed("The reason is one of: " + ", ".join(REASONS) + ".")
         now = self._now()
-        await self._repo.add_feedback(who.user_id, channel_id, line["kind"], line["title"], line["source"], line.get("workspace") or "", reason, now)
-        feedback = [{"kind": f["kind"], "source": f["source"], "reason": f["reason"], "title": f["title"]} for f in await self._repo.feedback_since(who.user_id, channel_id, now - WINDOW)]
+        feedback_id = await self._repo.add_feedback(who.user_id, channel_id, line["kind"], line["title"], line["source"], line.get("workspace") or "", reason, now)
+        recent = await self._repo.feedback_since(who.user_id, channel_id, now - WINDOW)
+        feedback = [{"kind": f["kind"], "source": f["source"], "workspace": f["workspace"], "reason": f["reason"], "title": f["title"]} for f in recent]
         known = {r["params"].get("sig") for r in await self._repo.rules(who.user_id, channel_id)}
         found = propose(feedback, known, {**line, "reason": reason, "workspace": line.get("workspace") or ""})
-        return _view(await self._repo.add_rule(who.user_id, channel_id, found, now)) if found else None
+        if found and found["kind"] == "note":
+            found["text"] = await self._worded(who, found["text"], line, reason, found["evidence"], [f["title"] for f in recent if f["kind"] == line["kind"] and f["reason"] == reason])
+        rule = _view(await self._repo.add_rule(who.user_id, channel_id, found, now)) if found else None
+        return rule, {"op": "feedback", "id": feedback_id, "rule": rule["id"] if rule else None}
+
+    async def take_back(self, who: Who, feedback_id: str, rule_id: str | None) -> None:
+        """Forgets why a line was taken off a desk (it was put back), and the rule that came of it, unless the owner has already said yes to that rule."""
+        await self._repo.delete_feedback(who.user_id, feedback_id)
+        r = await self._repo.rule(who.user_id, rule_id) if rule_id else None
+        if r is not None and r["status"] == "proposed":
+            await self._repo.delete_rule(who.user_id, r["id"])
+
+    async def _worded(self, who: Who, plain: str, line: dict[str, Any], reason: str, count: int, titles: list[str]) -> str:
+        """The rule in a model's words, when one is chosen for the job and its answer holds up; else the sentence code wrote."""
+        if self._settings is None or self._llm is None:
+            return plain
+        s = await self._settings.get(who.user_id)
+        runner = runner_for(selection_of(s, job_key(RULE_WORDING))[0], s.keys, self._llm) if s else None
+        if runner is None:
+            return plain
+        result = await runner.run(RULE_WORDING, {"kind": line["kind"], "source": line.get("source") or "", "workspace": line.get("workspace") or "", "reason": reason, "count": count, "titles": titles[:5]})
+        return result.output.get("text") or plain if result.ok else plain
+
+    async def plan_muted(self, who: Who, workspace: str) -> bool:
+        """Whether an approved rule says the evening plan is not to be made for this workspace ("" is the plan across everything)."""
+        return any(r["params"].get("workspace", "") == (workspace or "") for r in await self._repo.rules(who.user_id, None, ("approved",)) if r["kind"] == "mute_plan")
 
     async def rules(self, who: Who, channel_id: str) -> list[dict[str, Any]]:
         return [_view(r) for r in await self._repo.rules(who.user_id, channel_id, ("proposed", "approved"))]

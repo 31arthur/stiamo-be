@@ -15,13 +15,14 @@ from datetime import UTC, date, datetime
 from typing import Any
 from zoneinfo import ZoneInfo
 
-from stiamo_common.errors import Conflict, NotFound
+from stiamo_common.errors import Conflict, NotFound, ValidationFailed
 
 from app.application.actions import ZONE, ActionService
 from app.application.services import Who
 from app.domain.actionitems import EMOJI, ActionItem, pick, queue_order, resolve_day
 from app.domain.chittu import SITTING, good_morning, good_night
 from app.domain.dayplan import check_blocks, clock, day_label
+from app.domain.rituals import must_decide
 from app.domain.zones import convert, label
 from app.domain.worklist import DONE, GONE, MOVED, PENDING, SETTLED, SHOWN, SKIPPED, Spec, classify_words, counts, entry, merge, next_index, position
 from app.infrastructure.db.actions import SqlActionRepository
@@ -40,7 +41,7 @@ def _tag(queue_id: str) -> str:
     return queue_id.replace("-", "")[:8]
 
 
-def _buttons(kind: str, fixed: bool, tag: str, index: int, *, at_limit: bool = False, undo: int | None = None) -> list[list[dict[str, str]]]:
+def _buttons(kind: str, fixed: bool, tag: str, index: int, *, at_limit: bool = False, undo: int | None = None, stuck: bool = False) -> list[list[dict[str, str]]]:
     d = lambda action, i=index: f"aq:{action}:{tag}:{i}"  # noqa: E731  (64 bytes is Telegram's limit)
     if kind == "review":  # looking at what a change would do: nothing here changes an item
         return [[{"text": "⏭ Next", "callback_data": d("k")}, {"text": "⏹ Stop", "callback_data": d("x")}]]
@@ -48,6 +49,8 @@ def _buttons(kind: str, fixed: bool, tag: str, index: int, *, at_limit: bool = F
         return [[{"text": "▶️ Keep going", "callback_data": d("g")}, {"text": "⏹ Enough for now", "callback_data": d("x")}]]
     if fixed or kind in FIXED_KINDS:
         rows = [[{"text": "✔️ Noted", "callback_data": d("d")}, {"text": "⏭ Next", "callback_data": d("k")}], [{"text": "⏹ Stop", "callback_data": d("x")}]]
+    elif stuck:  # put off often enough: no "tomorrow" any more, only do it or drop it
+        rows = [[{"text": "✅ Done" if kind != "mail" else "✅ Handled", "callback_data": d("d")}, {"text": "✖️ Drop it", "callback_data": d("c")}], [{"text": "⏭ Skip", "callback_data": d("k")}, {"text": "⏹ Stop", "callback_data": d("x")}]]
     elif kind == "mail":
         rows = [[{"text": "✅ Handled", "callback_data": d("d")}, {"text": "😴 Tomorrow", "callback_data": d("t")}], [{"text": "⏭ Skip", "callback_data": d("k")}, {"text": "⏹ Stop", "callback_data": d("x")}]]
     else:
@@ -327,11 +330,14 @@ class QueueService:
             shown = convert(p["day"], p["start"], self._actions.home, self._actions.zone)[1]  # (planned on the home clock, said on the one the owner is on)
             body = f"{pos}/{total} · {EMOJI.get(it.kind, '•')} {it.title}\n🕐 {clock(shown)}–{clock(shown + p['duration'])}" + (f" · {it.contact}" if it.contact else "") + (f"\n💬 {e['note']}" if e.get("note") else "")
             return f"{ack}\n\n{body}".strip(), _plan_buttons(_tag(q["id"]), index)
-        board = _buttons("review" if e.get("review") else it.kind, it.fixed, _tag(q["id"]), index, undo=undo)
+        put_off = (await self._actions.put_off_counts(who, [it], today)).get(it.ref, 0)
+        stuck = must_decide(put_off) and not e.get("review")
+        board = _buttons("review" if e.get("review") else it.kind, it.fixed, _tag(q["id"]), index, undo=undo, stuck=stuck)
         wa = ((it.record.get("links") or {}).get("rapport") or {}).get("wa") if it.source == "rapport" else None
         if wa:  # a rapport message for the owner to send: a button that opens WhatsApp with it already written
             board = [[{"text": "💬 Open WhatsApp", "url": wa}], *board]
-        return (f"{ack}\n\n{item_text(it, pos, total, today, e.get('note'), self._actions.zone, self._actions.home)}".strip(), board)
+        warn = f"\n⚠️ Put off {put_off} times: do it or drop it. (To hand it over, use the app.)" if stuck else ""
+        return (f"{ack}\n\n{item_text(it, pos, total, today, e.get('note'), self._actions.zone, self._actions.home)}{warn}".strip(), board)
 
     async def _settle(self, who: Who, token: str, q: dict[str, Any], index: int, action: str) -> str:
         """Does what a button or a word says to the item in front of the owner and returns what to say. A failure leaves the item skipped, never stuck."""
@@ -354,6 +360,9 @@ class QueueService:
                     out = await self._actions.command(who, token, ref, "complete", actor="owner", reason="done on Telegram")
                     e["cs"], ack = out.get("changesetId"), f"✅ {out['item']}: done."
                 e["state"] = DONE
+            elif action == "c":
+                out = await self._actions.command(who, token, ref, "cancel", actor="owner", reason="dropped on Telegram")
+                e["cs"], ack, e["state"] = out.get("changesetId"), f"✖️ {out['item']}: dropped.", SKIPPED
             elif action == "t":
                 out = await self._actions.command(who, token, ref, "snooze" if ref.startswith("mail:") else "move", to="tomorrow", actor="owner", reason="moved to tomorrow on Telegram")
                 e["cs"], ack, e["state"] = out.get("changesetId"), f"🔁 {out['item']}: tomorrow.", MOVED
@@ -411,7 +420,7 @@ class QueueService:
             return "That one is already settled."  # an old button, or a second tap
         if action in ("n", "a", "o") and not e.get("contact"):
             return "That one is not a contact."
-        if action not in ("d", "t", "k", "m", "p", "z", "r", "n", "a", "o"):
+        if action not in ("d", "t", "c", "k", "m", "p", "z", "r", "n", "a", "o"):
             return "I don't know that button."
         if action in ("z", "r") and not e.get("mail"):
             return "That one is not a mail."
@@ -639,6 +648,37 @@ class QueueService:
         if q is None or e is None:
             raise NotFound("That one can't be put back.")
         e["state"] = PENDING
+        await self._save(who, q)
+
+    async def move_entry(self, who: Who, queue_id: str, ref: str, where: str) -> dict[str, int]:
+        """Moves one waiting thing on the list in force: `up` makes it the very next one shown, `later` puts it at the end. The one in front of the owner stays
+        where it is. Returns where it was (its place and the cursor), so the move can be undone."""
+        q = await self.current(who)
+        entries = q["entries"] if q else []
+        i = next((n for n, e in enumerate(entries) if e["ref"] == ref and e["state"] == PENDING), None)
+        if q is None or q["id"] != queue_id or i is None:
+            raise NotFound("That one can't be moved: it is not waiting on the list.")
+        if where not in ("up", "later"):
+            raise ValidationFailed("Move it up or later.")
+        before = {"index": i, "cursor": int(q.get("cursor", -1))}
+        cursor = before["cursor"]
+        item = entries.pop(i)
+        if i < cursor:
+            cursor -= 1
+        at = min(cursor + 1, len(entries)) if where == "up" else len(entries)
+        entries.insert(max(at, 0), item)
+        q["cursor"] = cursor
+        await self._save(who, q)
+        return before
+
+    async def put_entry_back(self, who: Who, queue_id: str, ref: str, index: int, cursor: int) -> None:
+        q = await self._repo.queue(who.user_id, queue_id)
+        entries = q["entries"] if q else []
+        i = next((n for n, e in enumerate(entries) if e["ref"] == ref), None)
+        if q is None or i is None:
+            raise NotFound("That one can't be put back where it was.")
+        entries.insert(max(0, min(index, len(entries))), entries.pop(i))
+        q["cursor"] = cursor
         await self._save(who, q)
 
     async def clear_list(self, who: Who, queue_id: str) -> int:

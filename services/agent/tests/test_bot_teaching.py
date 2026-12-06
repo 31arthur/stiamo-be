@@ -54,7 +54,7 @@ async def test_a_reason_given_on_removal_proposes_a_rule_the_owner_edits_approve
     assert bad.status_code == 422 and (await desk(rig, general))["waiting"][0]["id"] == a["id"]  # refused before anything was closed
     out = (await rig.client.post(f"{BOTS}/{general['id']}/remove", json={"kind": "plan", "id": a["id"], "reason": "never"}, headers=headers())).json()
     rule = out["proposedRule"]
-    assert rule["status"] == "proposed" and rule["kind"] == "note"
+    assert rule["status"] == "proposed" and rule["kind"] == "mute_plan"
     listed = (await rig.client.get(BOTS, headers=headers())).json()["bots"]
     assert next(b for b in listed if b["id"] == general["id"])["proposedRules"] == 1
     got = (await rig.client.get(f"{BOTS}/{general['id']}/rules", headers=headers())).json()["rules"]

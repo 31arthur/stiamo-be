@@ -9,6 +9,8 @@ from __future__ import annotations
 from typing import Any
 
 from app.domain.actionitems import ActionItem
+from app.domain.actionitems import busy_for as busy_on
+from app.domain.dayplan import free_windows
 
 #: Carried this many times (pushed to another day, or days overdue), it has to be done, dropped or handed over.
 CARRY_LIMIT = 3
@@ -50,3 +52,10 @@ def free_minutes(windows: list[tuple[int, int]], after: int) -> int:
 def capacity(planned: int, free: int) -> dict[str, Any]:
     """Planned against free, and what to say about it: a day that is more than full cannot be kept, so something has to move."""
     return {"plannedMinutes": planned, "freeMinutes": free, "overBy": max(0, planned - free), "state": "over" if planned > free else ("tight" if free and planned > free * 0.8 else "ok")}
+
+
+def day_load(items: list[ActionItem], records: dict[str, list[dict[str, Any]]], calendar: list[dict[str, Any]], today: str, after: int = 0) -> dict[str, Any]:
+    """What a day can hold, from the records themselves: the work left against the free time left (from `after`, in minutes after midnight)."""
+    windows = free_windows(busy_on(today, records.get("hearings", []), records.get("meetings", []), records.get("tasks", []), records.get("follow-ups", []), calendar, set()))
+    return capacity(planned_minutes(items, today), free_minutes(windows, after))
+

@@ -60,6 +60,7 @@ PRESS_ACKS = {
     "aq:l": "Okay…",
     "aq:d": "Marking it done…",
     "aq:t": "Moving it to tomorrow…",
+    "aq:c": "Dropping it…",
     "aq:k": "Skipping it…",
     "aq:x": "Stopping…",
     "aq:g": "Carrying on…",
