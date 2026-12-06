@@ -1,6 +1,6 @@
 # Chittu, the planning orchestrator, and its sub-agents
 
-Status: plan, nothing built yet. Written 6 Dec 2026. Decided with the owner: the planning agent **replaces the Assistant** as the one bot; the redesign covers **the agent pages, the app shell and the Telegram messages**.
+Status: phase 1 built (delegation core, below); phases 2 to 5 not yet. Written 6 Dec 2026. Decided with the owner: the planning agent **replaces the Assistant** as the one bot; the redesign covers **the agent pages, the app shell and the Telegram messages**.
 
 ## 1. Where we are
 
@@ -102,6 +102,15 @@ Each phase ships on its own, behind the existing behaviour, and is merged only w
 3. **Agent pages.** Chittu card, sub-agent lanes, run tree.
 4. **Telegram sections.** Sectioned messages, section buttons, in-place progress.
 5. **Shell.** Day as home with attributed sections, the ask bar and sheet, Bots desk for Chittu and its sub-agents.
+
+## 7a. Phase 1, as built
+
+- **Switch:** `GET/PUT /v1/agent/chittu` (`{enabled}`), stored in `planner.orchestrator`. **Off by default**: with it off the older Assistant works exactly as before (daily planner, cases, stories). With it on, the daily planner leaves the router and Chittu and the team take over.
+- **Agents (`app/agents/chittu.py`):** `chittu` (one pack, `delegate`), new `calendar` (agenda), `doer` (actions, changes), `inbox` (mail, news, attention), `people` (rapport, insight); Matters is the existing `cases` agent and Stories the existing `stories` agent. The old `daily-planner` is untouched, so bots and settings that name it keep working; its prompt is not deleted until the team has proved itself.
+- **Routing (`domain/delegation.plan_route`):** a message about the whole day, or two or more things, or nothing in particular, is Chittu's; about one thing it goes straight to that agent (`routedBy: "domain"`, one model call); a short follow-up stays with who just answered.
+- **Delegation (`toolpacks/delegate.py`):** `ask_calendar`, `ask_doer`, `ask_inbox`, `ask_matters`, `ask_stories`, `ask_people`; at most 4 per turn, 120 s each, a failure comes back as words. Several in one step run at the same time (the runner runs `parallel` tools together), each in a session of its own, committed when it answers.
+- **Run tree:** `agent_runs.parent_id` (migration 0030); `GET /v1/agent/runs/{id}` gives `parentId` and `children`; a delegated run has trigger `delegated` and the same workspace as the turn.
+- **Not yet:** the plan from briefs (phase 2), the agent pages and run tree view (3), Telegram sections (4), the shell (5); a per-sub-agent on/off switch; the answer-grounding check as an eval set (`domain/delegation.grounded` is the check, no set yet).
 
 ## 8. Risks and how they are held
 

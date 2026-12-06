@@ -859,7 +859,7 @@ class FlowRunner:
     def __init__(self, svc: Any) -> None:
         self._svc = svc
 
-    async def run(self, who: Any, token: str, agent: Any, message: str, past: list[Message], preface: str, channel: str, *, trigger: str, channel_id: str | None, prepared: Any, entry: str | None = None, resume: dict[str, Any] | None = None, choice: int = 0, source: str = "") -> AgentRun:
+    async def run(self, who: Any, token: str, agent: Any, message: str, past: list[Message], preface: str, channel: str, *, trigger: str, channel_id: str | None, prepared: Any, entry: str | None = None, resume: dict[str, Any] | None = None, choice: int = 0, source: str = "", run_id: str | None = None, parent_id: str | None = None) -> AgentRun:
         svc = self._svc
         flow = flow_of(prepared.settings.flows, agent.id)
         asked = f"{preface}\n\nThe person's latest message:\n{message}" if preface else message
@@ -869,7 +869,7 @@ class FlowRunner:
         from app.application.ports import RunRecord
         from app.application.services import MAX_INPUT_CHARS
 
-        run.record = RunRecord(id=str(uuid.uuid4()), user_id=who.user_id, agent_id=agent.id, trigger=trigger, status="ok", started_at=datetime.now(UTC), input=message[:MAX_INPUT_CHARS], channel=channel_id, agent_name=agent.name, workspace=prepared.scope)
+        run.record = RunRecord(id=run_id or str(uuid.uuid4()), parent_id=parent_id, user_id=who.user_id, agent_id=agent.id, trigger=trigger, status="ok", started_at=datetime.now(UTC), input=message[:MAX_INPUT_CHARS], channel=channel_id, agent_name=agent.name, workspace=prepared.scope)
         if resume:  # carrying on from an Ask me node: what the earlier nodes produced is restored, and the answer picks the output
             run.vars = dict(resume.get("vars") or {})
             run.names = {**run.names, **(resume.get("names") or {})}

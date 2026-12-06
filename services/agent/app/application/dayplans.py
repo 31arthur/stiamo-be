@@ -185,7 +185,7 @@ class DayPlanService:
         s = await self._settings.get(who.user_id) or UserSettings(who.user_id, who.email)
         keep = planner_settings(s.planner)["workspaces"] if workspaces is None else list(dict.fromkeys(workspaces))
         kept = {**((s.planner or {}).get("chittu") or {}), **{k: v for k, v in (chittu or {}).items() if v is not None}}
-        trip = {k: s.planner[k] for k in ("home", "backOn", "desk") if s.planner and k in s.planner}  # (where the owner is, when they are back, and what was cleared from a bot's desk, are not the evening plan's to forget)
+        trip = {k: s.planner[k] for k in ("home", "backOn", "desk", "orchestrator") if s.planner and k in s.planner}  # (where the owner is, when they are back, and what was cleared from a bot's desk, are not the evening plan's to forget)
         s.planner = {"enabled": enabled, "time": at, "timezone": timezone, "channels": channels, "workspaces": keep, **({"chittu": kept} if kept else {}), **trip}
         await self._settings.save(s)
         return planner_settings(s.planner)

@@ -1,5 +1,6 @@
 """The agent loop: ask the model, run the tools it asks for, hand back the results, until it answers in words."""
 
+import asyncio
 import json
 import time
 from collections.abc import Awaitable, Callable
@@ -27,6 +28,8 @@ class Tool:
     #: A line for the trace, e.g. `Searched cases for "NHAI"`.
     label: Callable[[dict[str, Any]], str]
     run: Callable[[dict[str, Any]], Awaitable[ToolOutput]]
+    #: Calls to this tool, several in one step, may run at the same time (the delegations of an orchestrator). Others always run in turn.
+    parallel: bool = False
 
 
 #: How much of a tool's result a run log keeps. The model got all of it (up to MAX_RESULT_CHARS); a person reads this.
@@ -94,7 +97,8 @@ async def run_agent(
             turn.append(Message("assistant", reply.text, raw=reply.raw))
             return AgentRun(reply.text.strip(), steps, list(found.values()), [*past, *turn], usage)
         turn.append(Message("assistant", reply.text, list(reply.tool_calls), raw=reply.raw))
-        for call in reply.tool_calls:
+
+        async def execute(call: ToolCall) -> tuple[Step, str]:
             tool = next((t for t in tools if t.spec.name == call.name), None)
             step = Step(call, tool.label(call.args) if tool else f"Asked for {call.name}")
             began = time.monotonic()
@@ -103,8 +107,6 @@ async def run_agent(
                     raise ValueError(f"There is no tool called {call.name}.")
                 out = await tool.run(call.args)
                 step.found = out.found
-                for f in out.found:
-                    found[f"{f['kind']}:{f['id']}"] = f
                 content = _json(out.result)
                 step.result = content[:LOG_RESULT_CHARS] + ("…" if len(content) > LOG_RESULT_CHARS else "")
             except AiError:
@@ -113,6 +115,17 @@ async def run_agent(
                 step.error = str(exc) or "That tool failed."
                 content = _json({"error": step.error})
             step.ms = int((time.monotonic() - began) * 1000)
+            return step, content
+
+        calls = list(reply.tool_calls)
+        chosen = [next((t for t in tools if t.spec.name == c.name), None) for c in calls]
+        if len(calls) > 1 and all(t is not None and t.parallel for t in chosen):  # an orchestrator's delegations go out together
+            done = await asyncio.gather(*(execute(c) for c in calls))
+        else:
+            done = [await execute(c) for c in calls]
+        for call, (step, content) in zip(calls, done, strict=True):
+            for f in step.found:
+                found[f"{f['kind']}:{f['id']}"] = f
             steps.append(step)
             turn.append(Message("tool", content, tool_call_id=call.id, name=call.name))
         i += 1

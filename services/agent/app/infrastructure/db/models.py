@@ -86,8 +86,9 @@ class RunModel(Base):
     version: Mapped[int] = mapped_column(Integer, default=0)
     workspace: Mapped[str] = mapped_column(String(16), default="", server_default="")
     trace: Mapped[list[dict[str, Any]] | None] = mapped_column(Json)
+    parent_id: Mapped[str | None] = mapped_column(String(36), nullable=True)
 
-    __table_args__ = (Index("ix_agent_runs_agent", "user_id", "agent_id", "started_at"),)
+    __table_args__ = (Index("ix_agent_runs_agent", "user_id", "agent_id", "started_at"), Index("ix_agent_runs_parent", "parent_id"))
 
 
 class UsageModel(Base):
