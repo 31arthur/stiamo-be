@@ -122,6 +122,10 @@ def tomorrow_in(now: datetime, zone: str) -> str:
     return (now.astimezone(zone_of(zone)).date() + timedelta(days=1)).isoformat()
 
 
+def today_in(now: datetime, zone: str) -> str:
+    return now.astimezone(zone_of(zone)).date().isoformat()
+
+
 class DayPlanService:
     def __init__(
         self,
@@ -185,7 +189,18 @@ class DayPlanService:
         return {"id": p.id, "day": p.day, "status": p.status, "briefing": p.briefing, "blocks": [{**b, "from": clock(b["start"]), "to": clock(b["start"] + b["duration"])} for b in p.blocks], "workspace": p.workspace, "trigger": p.trigger, "card": p.card, "runId": p.run_id, "createdAt": iso(p.created_at), "decidedAt": iso(p.decided_at)}
 
     async def list(self, who: Who, limit: int = 24, workspace: str | None = None) -> dict[str, Any]:
-        return {"settings": await self.settings(who), "plans": [self._view(p) for p in await self._plans.recent(who.user_id, limit, workspace)]}
+        settings = await self.settings(who)
+        plans = await self._plans.recent(who.user_id, limit, workspace)
+        await self._expire(plans, settings["timezone"])
+        return {"settings": settings, "plans": [self._view(p) for p in plans]}
+
+    async def _expire(self, plans: list[DayPlan], zone: str) -> None:
+        """A plan nobody answered, for a day that is over, is not waiting for anyone any more: it is closed, so it stops counting as something to approve."""
+        today = today_in(self._now(), zone)
+        for p in plans:
+            if p.status == "proposed" and p.day < today:
+                p.status, p.decided_at = "dismissed", self._now()
+                await self._plans.save(p)
 
     async def generate(self, who: Who, token: str, *, day: str | None = None, trigger: str = "manual", force: bool = False, announce: bool = False, workspace: str = "") -> dict[str, Any]:
         """Asks the daily planner to plan the day (tomorrow, unless told), and keeps what it proposes. With a `workspace` it plans that workspace's

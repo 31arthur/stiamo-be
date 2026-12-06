@@ -77,3 +77,11 @@ Entry states: `pending → shown → done | moved | skipped | snoozed | gone`.
 * Telegram: callbacks `aq:<action>:<tag>:<index>` (under 64 bytes); `ChannelService` hands plain words to `QueueService.command` before asking a model.
 * Tools (Telegram only): `walk_through` (filters), `set_queue` (JSON).
 * `GET /v1/agent/queue`: the list in force, for the app.
+
+## One list for the bot and the web
+
+The web's Action items page, its sidebar and phone badge, the Overview strip and Chittu's morning list all read the same list (`GET /v1/agent/action-items`, built by `ActionService.load`). What they agree on:
+
+* An event is something to be at, not to do: only timed events are items, one event in two calendars is one item, a holiday or birthday that fills a day is not an item, and the web list shows events only for the next 7 days (the Calendar page holds the rest).
+* A day plan nobody answered for a day that is over is closed (`dismissed`) the next time plans are listed, so it stops counting as "waiting for your yes". The web shows a plan only in its own workspace (or in "All workspaces") and only for today or later.
+* The count on the sidebar, the phone tab and the page header come from one place (`useWaiting` / `useActionCount` in the web app), so they cannot disagree.

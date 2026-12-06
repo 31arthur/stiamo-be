@@ -28,3 +28,23 @@ async def test_the_rapport_page_starts_empty(rig):
     await connect(rig)
     got = (await rig.client.get("/v1/agent/rapport", headers=headers())).json()
     assert got["plans"] == [] and got["status"]["plans"] == 0
+
+
+async def test_the_list_holds_events_to_be_at_once_and_only_while_they_are_close(rig):
+    from datetime import timedelta
+
+    from .test_planning import TODAY
+
+    fill(rig)
+    soon, far = (TODAY + timedelta(days=2)).isoformat(), (TODAY + timedelta(days=30)).isoformat()
+    rig.data.calendar = [
+        {"id": "e1", "title": "Dentist", "date": soon, "startMinute": 600, "endMinute": 660},
+        {"id": "e2", "title": "Dentist", "date": soon, "startMinute": 600, "endMinute": 660},  # the same event in a second calendar
+        {"id": "e3", "title": "Christmas", "date": soon, "allDay": True},  # a holiday is not something to do
+        {"id": "e4", "title": "Conference", "date": far, "startMinute": 540, "endMinute": 600},  # too far ahead: the Calendar page has it
+    ]
+    await connect(rig)
+    await choose(rig, agent=PLANNER)
+    got = (await rig.client.get("/v1/agent/action-items", headers=headers())).json()["items"]
+    events = [i["title"] for i in got if i["kind"] == "event"]
+    assert events == ["Dentist"]

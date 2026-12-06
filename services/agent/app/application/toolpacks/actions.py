@@ -41,7 +41,7 @@ class ActionsPack(ToolPack):
 
         now = datetime.now(UTC).astimezone(ZoneInfo(ctx.zone))
         away = ctx.zone != ctx.home
-        where = f"{zone_label(ctx.zone)} (UTC{offset_label(ctx.zone)}), where it is {now.strftime('%a %-d %b, %H:%M')}"
+        where = f"{zone_label(ctx.zone)} (UTC{offset_label(ctx.zone)}), where it is {now.strftime('%a')} {now.day} {now.strftime('%b, %H:%M')}"
         return {"day_start": "06:00", "day_end": "22:00", "here": where + (f". Their records are kept on {zone_label(ctx.home)} time; every time you handle is converted by the tools." if away else ". That is also the clock their records are kept on.")}
 
     async def tools(self, ctx: PackContext) -> list[Tool]:
@@ -177,7 +177,7 @@ class ActionsPack(ToolPack):
             from zoneinfo import ZoneInfo
 
             now = datetime.now(UTC).astimezone(ZoneInfo(name))
-            return ToolOutput({"zone": name, "label": zone_label(name), "now": now.strftime("%a %-d %b %H:%M"), "utcOffset": offset_label(name), "home": zone_label(out["home"]), "backOn": out.get("backOn"), "backOnLabel": label_day(out["backOn"]) if out.get("backOn") else None,
+            return ToolOutput({"zone": name, "label": zone_label(name), "now": f"{now.strftime('%a')} {now.day} {now.strftime('%b %H:%M')}", "utcOffset": offset_label(name), "home": zone_label(out["home"]), "backOn": out.get("backOn"), "backOnLabel": label_day(out["backOn"]) if out.get("backOn") else None,
                                "note": "From now on, today, tomorrow and the times the owner says are on this clock; records stay on the home clock and the tools convert. Confirm in one short line."})
 
         async def undo_last(a: dict[str, Any]) -> ToolOutput:
