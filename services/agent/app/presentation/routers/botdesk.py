@@ -39,6 +39,20 @@ class Clear(BaseModel):
     reason: str | None = Field(default=None, max_length=12)
 
 
+class Line(BaseModel):
+    kind: str = Field(max_length=20)
+    id: str = Field(max_length=200)
+
+
+class Move(BaseModel):
+    id: str = Field(max_length=200)
+    where: str = Field(max_length=8)
+
+
+class Skip(BaseModel):
+    id: str = Field(max_length=200)
+
+
 class Approve(BaseModel):
     #: The owner's own words for the rule, if they changed it.
     text: str | None = Field(default=None, max_length=300)
@@ -61,6 +75,21 @@ async def remove(channel_id: str, body: Remove, desk: Desk, me: deps.Me, token: 
 @router.post("/{channel_id}/clear", summary="Clears a group from a bot's desk: waiting, walking or failed")
 async def clear(channel_id: str, body: Clear, desk: Desk, me: deps.Me, token: deps.Token) -> dict[str, Any]:
     return await desk.clear(me, token, channel_id, body.group, body.reason)
+
+
+@router.post("/{channel_id}/snooze", summary="Puts a line that waits on the owner off until tomorrow morning (it stays open where it lives)")
+async def snooze(channel_id: str, body: Line, desk: Desk, me: deps.Me, token: deps.Token) -> dict[str, Any]:
+    return await desk.snooze(me, token, channel_id, body.kind, body.id)
+
+
+@router.post("/{channel_id}/move", summary="Moves a waiting thing on the walking list up (next) or later (the end)")
+async def move(channel_id: str, body: Move, desk: Desk, me: deps.Me, token: deps.Token) -> dict[str, Any]:
+    return await desk.reorder(me, token, channel_id, body.id, body.where)
+
+
+@router.post("/{channel_id}/skip-next", summary="Skips the next time a scheduled message goes out")
+async def skip_next(channel_id: str, body: Skip, desk: Desk, me: deps.Me, token: deps.Token) -> dict[str, Any]:
+    return await desk.skip_next(me, token, channel_id, body.id)
 
 
 def _teaching(request: Request, session: deps.Session) -> TeachingService:

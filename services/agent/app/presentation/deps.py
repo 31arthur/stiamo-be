@@ -108,7 +108,7 @@ def build_services(app: FastAPI, session: AsyncSession) -> tuple[AgentService, C
     agent.send_telegram = lambda who, workspace, channel_id, chat, text: box[0].send_with(who, workspace, channel_id, chat, text)
     agent.ask_phone = lambda who, workspace, text, buttons: box[0].tell(who, workspace, text, buttons=buttons)
     conversations = ConversationService(SqlConversationRepository(session), agent, SqlProposalRepository(session))
-    teaching = TeachingService(SqlTeachingRepository(session), SqlProposalRepository(session), lambda: s.clock())
+    teaching = build_teaching(app, session)
     conversations.taught = teaching.prompt
     channels = ChannelService(SqlChannelRepository(session, s.box), agent, s.telegram, s.twilio, s.tokens, public_url=s.settings.public_url, pairing_minutes=s.settings.pairing_minutes, memory=s.chat_memory, proposals=build_proposals(app, session), conversations=conversations)
     box.append(channels)
@@ -172,11 +172,12 @@ def build_campaigns(app: FastAPI, session: AsyncSession) -> CampaignService:
 def build_bot_desk(app: FastAPI, session: AsyncSession) -> BotDeskService:
     s = app.state
     _, channels = build_services(app, session)
-    return BotDeskService(channels, SqlProposalRepository(session), SqlDayPlanRepository(session), SqlAlertRepository(session), s.deliveries, build_day_plans(app, session), channels.queue_actions, SqlSettingsRepository(session, s.box), TeachingService(SqlTeachingRepository(session), SqlProposalRepository(session), lambda: s.clock()), lambda: s.clock())
+    return BotDeskService(channels, SqlProposalRepository(session), SqlDayPlanRepository(session), SqlAlertRepository(session), s.deliveries, build_day_plans(app, session), channels.queue_actions, SqlSettingsRepository(session, s.box), build_teaching(app, session), lambda: s.clock())
 
 
 def build_teaching(app: FastAPI, session: AsyncSession) -> TeachingService:
-    return TeachingService(SqlTeachingRepository(session), SqlProposalRepository(session), lambda: app.state.clock())
+    s = app.state
+    return TeachingService(SqlTeachingRepository(session), SqlProposalRepository(session), lambda: s.clock(), SqlSettingsRepository(session, s.box), s.llm_factory)
 
 
 def build_proposals(app: FastAPI, session: AsyncSession) -> ProposalService:
@@ -185,7 +186,9 @@ def build_proposals(app: FastAPI, session: AsyncSession) -> ProposalService:
 
 def build_day_plans(app: FastAPI, session: AsyncSession) -> DayPlanService:
     agent, channels = build_services(app, session)
-    return DayPlanService(SqlDayPlanRepository(session), SqlSettingsRepository(session, app.state.box), agent, app.state.data_factory, lambda who, text, workspace, plan_id, calls=(): channels.announce_plan(who, text, workspace, plan_buttons(plan_id) + call_rows(app.state.settings.app_url, list(calls))), ask=channels.availability_actions.ask, editor=channels.editor_actions.evening)
+    svc = DayPlanService(SqlDayPlanRepository(session), SqlSettingsRepository(session, app.state.box), agent, app.state.data_factory, lambda who, text, workspace, plan_id, calls=(): channels.announce_plan(who, text, workspace, plan_buttons(plan_id) + call_rows(app.state.settings.app_url, list(calls))), clock_now=lambda: app.state.clock(), ask=channels.availability_actions.ask, editor=channels.editor_actions.evening)
+    svc.muted = build_teaching(app, session).plan_muted
+    return svc
 
 
 def evening_run(app: FastAPI, who: Who):
@@ -211,6 +214,8 @@ def chittu_run(app: FastAPI, who: Who, which: str):
             try:
                 _, channels = build_services(app, session)
                 token = app.state.tokens.mint(who.user_id, who.email)
+                if await build_day_plans(app, session).skipped(who, f"chittu-{'morning' if which == 'remind' else which}"):
+                    return  # the owner skipped this one from the bot's desk (the nudge after the good morning goes with it)
                 await getattr(channels.queue_actions, which)(who, token)
                 await session.commit()
             except Exception:

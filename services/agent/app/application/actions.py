@@ -25,7 +25,7 @@ from app.domain.actionitems import from_event, from_follow_up, from_hearing, fro
 from app.domain.dayplan import clock, free_windows
 from app.domain.zones import convert
 from app.domain.llm import AiError
-from app.domain.rituals import capacity as day_capacity, free_minutes, planned_minutes
+from app.domain.rituals import WORK, carried, day_load, must_decide
 from app.infrastructure.db.actions import SqlActionRepository
 
 STALE = timedelta(days=1)
@@ -118,11 +118,20 @@ class ActionService:
 
     def capacity(self, loaded: Loaded, today: str) -> dict[str, Any]:
         """What is left to do today against what is left of the day."""
-        r = loaded.records
-        windows = free_windows(busy_on(today, r["hearings"], r["meetings"], r["tasks"], r["follow-ups"], loaded.calendar, set()))
         local = self._now().astimezone(ZoneInfo(self.zone))
         after = local.hour * 60 + local.minute if today == local.date().isoformat() else 0
-        return day_capacity(planned_minutes(loaded.items, today), free_minutes(windows, after))
+        return day_load(loaded.items, loaded.records, loaded.calendar, today, after)
+
+    async def put_off_counts(self, who: Who, items: list[ActionItem], today: str) -> dict[str, int]:
+        """How often each of these items has been put off (pushed to another day, plus days overdue), for the work that is not fixed. Only those put off at all appear."""
+        moves = await self.carry_counts(who)
+        out: dict[str, int] = {}
+        for i in items:
+            if i.kind in WORK and not i.fixed and i.status in ("open", "snoozed"):
+                n = carried(moves.get(i.ref, 0), i.view(today, self.zone, self.home).get("daysLate", 0))
+                if n:
+                    out[i.ref] = n
+        return out
 
     async def hand_over(self, who: Who, token: str, ref: str, to: str) -> dict[str, Any]:
         """Gives something to someone else: it is cancelled here (undoable) and a message to check on it is kept for three days on."""
@@ -194,8 +203,12 @@ class ActionService:
             have = {i.ref for i in chosen}
             chosen += [i for i in pick(loaded.items, kinds=kinds, workspace=workspace, priority_below=priority_below) if i.ref not in have and (i.due or i.day) and (i.due or i.day) < source]  # type: ignore[operator]
         r = loaded.records
+        put_off = await self.put_off_counts(who, chosen, today)
+        stuck = [i for i in chosen if must_decide(put_off.get(i.ref, 0))]  # put off often enough: not moved again, whoever asks
+        chosen = [i for i in chosen if i not in stuck]
         busy = busy_on(target, r["hearings"], r["meetings"], r["tasks"], r["follow-ups"], loaded.calendar, {i.ref for i in chosen})
         plan = plan_move(chosen, target, busy, include_fixed=include_fixed)
+        plan.stays.extend((i.ref, i.title, f"put off {put_off[i.ref]} times: do it, drop it or hand it over") for i in stuck)
         ops = []
         for m in plan.moves:
             it = loaded.get(m.ref)
@@ -357,7 +370,7 @@ class ActionService:
 
     # --- small changes, applied at once and undoable ------------------------------------------------------------------------------------
 
-    async def command(self, who: Who, token: str, ref: str, action: str, *, to: str | None = None, start: int | None = None, actor: str = "chittu", reason: str = "", note: str | None = None, include_fixed: bool = False, tz: str | None = None) -> dict[str, Any]:
+    async def command(self, who: Who, token: str, ref: str, action: str, *, to: str | None = None, start: int | None = None, actor: str = "chittu", reason: str = "", note: str | None = None, include_fixed: bool = False, tz: str | None = None, force: bool = False) -> dict[str, Any]:
         """complete, cancel, reopen, move (to a day, optionally a time) or snooze (to a day) one item. Applied now; the response says how to undo."""
         loaded = await self.load(who, token)
         it = loaded.get(ref)
@@ -374,6 +387,9 @@ class ActionService:
             before = {k: it.record.get(k) for k in patch}
             title = f"{'Done' if action == 'complete' else 'Cancelled' if action == 'cancel' else 'Reopened'}: {it.title}"
         elif action in ("move", "snooze"):
+            n = (await self.put_off_counts(who, [it], today)).get(ref, 0)
+            if not force and must_decide(n):  # put off often enough: it has to be decided, not carried again
+                raise ValidationFailed(f"“{it.title}” has been put off {n} times. Do it, drop it or hand it over; it can't be put off again.")
             day = resolve_day(to or "", today)
             if day is None or day < today:
                 raise ValidationFailed(f"I can't tell which day “{to}” is, or it is in the past. Give a date like 2026-11-25, or tomorrow, or next Monday.")

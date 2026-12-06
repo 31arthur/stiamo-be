@@ -140,12 +140,20 @@ class DayPlanService:
     ) -> None:
         self._plans, self._settings, self._agent, self._data, self._announce, self._now, self._ask = plans, settings, agent, data_factory, announce, clock_now, ask
         self._editor = editor
+        #: Whether the owner has taught the planner not to make the evening plan for a workspace (see application/teaching.py).
+        self.muted: Callable[[Who, str], Awaitable[bool]] | None = None
 
     # --- what is set ----------------------------------------------------------------------------------------
 
     async def settings(self, who: Who) -> dict[str, Any]:
         s = await self._settings.get(who.user_id)
         return planner_settings(s.planner if s else None)
+
+    async def skipped(self, who: Who, key: str) -> bool:
+        """Whether the owner asked, from a bot's desk, for this scheduled send to be skipped today (see application/botdesk.py)."""
+        s = await self._settings.get(who.user_id)
+        skips = ((s.planner if s else None) or {}).get("desk", {}).get("skips") or {}
+        return skips.get(key) == today_in(self._now(), (await self.settings(who))["timezone"])
 
     async def set_names(self, who: Who, name: str, full_name: str) -> dict[str, str]:
         """What everyone calls the owner, and their full name: set once, used by every agent. Nothing else in the planner settings changes."""
@@ -235,6 +243,9 @@ class DayPlanService:
         workspace's own bot. A workspace with nothing to plan is left out, one that fails doesn't stop the others, and a day already
         approved is left as it is."""
         chosen = (await self.settings(who))["workspaces"] or [""]
+        chosen = [ws for ws in chosen if not await self.skipped(who, f"evening-{ws}") and not (self.muted is not None and await self.muted(who, ws))]  # (one the owner skipped from the bot's desk, or taught it never to make)
+        if not chosen:
+            return []
         made: list[dict[str, Any]] = []
         failed: Exception | None = None
         for ws in chosen:

@@ -5,13 +5,16 @@ approve (in the app, or by replying yes on their phone) is anything written. See
 """
 
 import uuid
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
+from zoneinfo import ZoneInfo
 from typing import Any
 
 from app.application.runner import Tool, ToolOutput
 from app.application.toolpacks import PackContext, ToolPack
 from app.application.toolpacks.common import text
 from app.domain import proposals as p
+from app.domain.actionitems import from_follow_up, from_task
+from app.domain.rituals import day_load
 from app.domain.llm import ToolSpec
 from app.domain.zones import convert, resolve_zone
 from app.domain.zones import say as zsay
@@ -126,8 +129,23 @@ class ChangesPack(ToolPack):
                 f["slot"] = {"date": home_day, "start": home_start, "duration": f.get("estimate") or int(a.get("minutes") or 30)}
             return f, shown
 
+        async def full_today() -> str | None:
+            """Tomorrow's date when today cannot hold what is already on it, else None: a new task with no day of its own then goes to tomorrow instead of piling onto today."""
+            try:
+                local = datetime.now(ZoneInfo(zone))
+                today = local.date().isoformat()
+                items = [from_task(r) for r in tasks] + [from_follow_up(r) for r in follow_ups]
+                records = {"tasks": tasks, "follow-ups": follow_ups, "hearings": hearings, "meetings": await data.records("meetings")}
+                load = day_load(items, records, await data.calendar_events(today, today), today, local.hour * 60 + local.minute)
+            except Exception:  # noqa: BLE001  not knowing is no reason to refuse a task
+                return None
+            return (local.date() + timedelta(days=1)).isoformat() if load["state"] != "ok" else None
+
         async def add_task(a: dict[str, Any]) -> ToolOutput:
             f, shown = task_fields(a, creating=True)
+            if "dueDate" not in f and "slot" not in f and (tomorrow := await full_today()):
+                f["dueDate"] = tomorrow
+                shown.append(f"Due {p.day_label(tomorrow)} (today is already full)")
             f.setdefault("workspace", scope or ("sb" if f.get("related") else "personal"))
             tid = str(uuid.uuid4())
             record = {"id": tid, "notes": "", "priority": "normal", "estimate": 30, "outcome": {"status": "open"}, **f}

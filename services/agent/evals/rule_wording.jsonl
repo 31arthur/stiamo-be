@@ -1,0 +1,7 @@
+// Each line: what a bot was told three times (or "never" once), and words the rule must carry (and must not).
+{"name": "sender_not_here", "input": {"kind": "alert", "source": "Acme Sales", "workspace": "sb", "reason": "not_here", "count": 3, "titles": ["Quarterly offer", "Webinar invite", "Pricing update"]}, "expect": {"mentions": ["acme"], "never": ["tomorrow"]}}
+{"name": "sender_never", "input": {"kind": "alert", "source": "Bank Promotions", "workspace": "personal", "reason": "never", "count": 1, "titles": ["Win a card"]}, "expect": {"mentions": ["bank"]}}
+{"name": "plans_wrong_time", "input": {"kind": "plan", "source": "daily planner", "workspace": "fsa", "reason": "wrong_time", "count": 3, "titles": ["Plan for 2026-12-07", "Plan for 2026-12-08", "Plan for 2026-12-09"]}, "expect": {"mentions": ["plan"]}}
+{"name": "questions_done", "input": {"kind": "proposal", "source": "assistant", "workspace": "", "reason": "done", "count": 3, "titles": ["Add task: call Hemla", "Add task: call Hemla back", "Add task: call Mr Rao"]}, "expect": {"mentions": ["assistant", "question"]}}
+{"name": "list_not_here", "input": {"kind": "walking", "source": "Your day", "workspace": "", "reason": "not_here", "count": 3, "titles": ["Renew domain", "Buy printer ink", "Book dentist"]}, "expect": {"mentions": ["day", "list"]}}
+{"name": "delivery_wrong_time", "input": {"kind": "delivery", "source": "reminder", "workspace": "", "reason": "wrong_time", "count": 3, "titles": ["Take medicine", "Stretch", "Call mother"]}, "expect": {"mentions": ["reminder", "message"]}}
