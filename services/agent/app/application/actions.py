@@ -85,9 +85,25 @@ class ActionService:
             return refs.get(r.get("caseId") or (rel.get("id") if rel.get("kind") == "case" else None))
 
         items = [from_task(r, case_of(r)) for r in tasks] + [from_follow_up(r, case_of(r)) for r in follow_ups] + [from_meeting(r, case_of(r)) for r in meetings] + [from_hearing(r, refs.get(r.get("caseId"))) for r in hearings]
-        items += [from_event(e) for e in calendar if e.get("startMinute") is not None or e.get("allDay")]
+        items += self._events(calendar)
         items += [from_native(r) for r in await self._repo.items(who.user_id, ["open", "snoozed"])]
         return Loaded(items, {"tasks": tasks, "follow-ups": follow_ups, "meetings": meetings, "hearings": hearings}, calendar)
+
+    @staticmethod
+    def _events(calendar: list[dict[str, Any]]) -> list[ActionItem]:
+        """The events to attend: those with a time. A holiday or a birthday that fills a whole day is not something to act on, and one event that
+        sits in two calendars (or is fetched twice) is one thing, not two."""
+        seen: set[tuple[Any, ...]] = set()
+        out = []
+        for e in calendar:
+            if e.get("allDay") or e.get("startMinute") is None:
+                continue
+            key = (str(e.get("title") or "").strip().lower(), e.get("date"), e.get("startMinute"))
+            if key in seen:
+                continue
+            seen.add(key)
+            out.append(from_event(e))
+        return out
 
     def free_on(self, loaded: Loaded, day: str) -> list[str]:
         """What is free of a day, inside the day Chittu keeps, as "09:15–11:00" (hearings, meetings, events and timed items are taken)."""
@@ -309,7 +325,8 @@ class ActionService:
             raise NotFound(f"I can't find an item called {ref}. Look it up first with find_items.")
         await self.sync_zone(who)
         if it.table not in (*WRITABLE, "native"):
-            raise ValidationFailed(f"“{it.title}” is {'an event in a calendar that is not Stiamo\'s' if it.source == 'google' else 'a hearing'}; it can't be changed from here." + (" Its outcome is recorded on the case." if it.kind == "hearing" else ""))
+            what = "an event in a calendar that is not Stiamo's" if it.source == "google" else "a hearing"
+            raise ValidationFailed(f"“{it.title}” is {what}; it can't be changed from here." + (" Its outcome is recorded on the case." if it.kind == "hearing" else ""))
         today = self.today()
         if action in OUTCOMES:
             outcome = {**(it.record.get("outcome") or {}), "status": OUTCOMES[action], "recordedAt": _iso(self._now()), **({"comment": note} if note else {})}

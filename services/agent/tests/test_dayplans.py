@@ -124,3 +124,17 @@ async def test_the_evening_run_plans_tomorrow_and_tells_the_phone(rig):
     assert plans and plans[0]["status"] == "proposed"
     runs = (await rig.client.get("/v1/agent/agents/daily-planner/runs", headers=headers())).json()["items"]
     assert runs[0]["trigger"] == "evening"
+
+
+async def test_a_plan_nobody_answered_for_a_day_that_is_over_stops_waiting_for_a_yes(rig):
+    from datetime import timedelta
+
+    from .test_planning import TODAY
+
+    await planner_ready(rig)
+    plan_script(rig)
+    old = (await generate(rig, day=TOMORROW)).json()
+    plan_script(rig)
+    past = (await generate(rig, day=(TODAY - timedelta(days=3)).isoformat())).json()
+    listed = {p["id"]: p["status"] for p in (await rig.client.get(PLANS, headers=headers())).json()["plans"]}
+    assert listed[past["id"]] == "dismissed" and listed[old["id"]] == "proposed"  # tomorrow's still waits; a past day's is closed
