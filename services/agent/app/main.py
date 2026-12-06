@@ -43,6 +43,7 @@ from app.presentation.routers import (
     botdesk,
     channels,
     conversations,
+    day as day_routes,
     dayplans,
     deliveries,
     health,
@@ -283,6 +284,7 @@ def create_app(settings: Settings | None = None, *, link_preview=None, mail_even
     app.include_router(mailwatch.router)
     app.include_router(queue_routes.router)
     app.include_router(botdesk.router)
+    app.include_router(day_routes.router)
     app.include_router(actionitems.router)
     app.include_router(rapport_routes.router)
     app.include_router(campaigns.router)

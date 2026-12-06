@@ -25,6 +25,7 @@ from app.domain.actionitems import from_event, from_follow_up, from_hearing, fro
 from app.domain.dayplan import clock, free_windows
 from app.domain.zones import convert
 from app.domain.llm import AiError
+from app.domain.rituals import capacity as day_capacity, free_minutes, planned_minutes
 from app.infrastructure.db.actions import SqlActionRepository
 
 STALE = timedelta(days=1)
@@ -104,6 +105,45 @@ class ActionService:
             seen.add(key)
             out.append(from_event(e))
         return out
+
+    async def carry_counts(self, who: Who) -> dict[str, int]:
+        """How many times each item was pushed to another day lately (what was put back by an undo does not count)."""
+        events = await self._repo.carry_events(who.user_id, self._now() - timedelta(days=90))
+        undone = {c for _, e, c in events if e == "undone" and c}
+        counts: dict[str, int] = {}
+        for ref, e, cs in events:
+            if e in ("moved", "snoozed") and cs not in undone:
+                counts[ref] = counts.get(ref, 0) + 1
+        return counts
+
+    def capacity(self, loaded: Loaded, today: str) -> dict[str, Any]:
+        """What is left to do today against what is left of the day."""
+        r = loaded.records
+        windows = free_windows(busy_on(today, r["hearings"], r["meetings"], r["tasks"], r["follow-ups"], loaded.calendar, set()))
+        local = self._now().astimezone(ZoneInfo(self.zone))
+        after = local.hour * 60 + local.minute if today == local.date().isoformat() else 0
+        return day_capacity(planned_minutes(loaded.items, today), free_minutes(windows, after))
+
+    async def hand_over(self, who: Who, token: str, ref: str, to: str) -> dict[str, Any]:
+        """Gives something to someone else: it is cancelled here (undoable) and a message to check on it is kept for three days on."""
+        name = " ".join(to.split())[:60]
+        if not name:
+            raise ValidationFailed("Say who it is handed to.")
+        it = (await self.load(who, token)).get(ref)
+        if it is None:
+            raise NotFound("I can't find that item.")
+        out = await self.command(who, token, ref, "cancel", actor="owner", reason=f"handed over to {name}")
+        check = (date.fromisoformat(self.today()) + timedelta(days=3)).isoformat()
+        row = await self.create(who, kind="message", title=f"Check that {name} did: {it.title}"[:300], due=check, workspace=it.workspace, source="handover", actor="owner", reason=f"handed over to {name}")
+        return {**out, "did": f"Handed over to {name}: {it.title}", "followUp": f"message:{row['id']}"}
+
+    async def close_many(self, who: Who, token: str, refs: list[str], action: str) -> dict[str, Any]:
+        """Finishes or cancels many items in one change that is undone as a whole."""
+        preview = await self.preview_close(who, token, action=action, refs=refs[:200], actor="owner", why="from the app")
+        if not preview["changesetId"]:
+            return {"done": 0, "changesetId": None, "staying": preview["staying"]}
+        out = await self.apply_changeset(who, token, preview["changesetId"], actor="owner")
+        return {"done": out["applied"], "changesetId": preview["changesetId"], "staying": preview["staying"]}
 
     def free_on(self, loaded: Loaded, day: str) -> list[str]:
         """What is free of a day, inside the day Chittu keeps, as "09:15–11:00" (hearings, meetings, events and timed items are taken)."""

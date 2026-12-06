@@ -5,10 +5,12 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Any
 
+import uuid
+
 from sqlalchemy import desc, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.infrastructure.db.models import ActionChangesetModel, ActionEventModel, ActionItemModel, ActionQueueModel
+from app.infrastructure.db.models import ActionChangesetModel, ActionEventModel, ActionItemModel, ActionQueueModel, DayRitualModel
 
 
 def _item(r: ActionItemModel) -> dict[str, Any]:
@@ -121,3 +123,35 @@ class SqlActionRepository:
             r.status, r.entries, r.cursor, r.shown, r.updated_at = row["status"], row["entries"], row["cursor"], row.get("shown") or {}, row["updatedAt"]
             r.title, r.source = row.get("title", r.title)[:80], row.get("source", r.source)
         await self._s.flush()
+
+    # --- the day kept ---------------------------------------------------------------------------------------------------------------------------
+
+    async def carry_events(self, user_id: str, since: datetime) -> list[tuple[str, str, str | None]]:
+        """(ref, event, change set) for every time something was pushed to another day, and every undo, since a moment."""
+        q = select(ActionEventModel.item_ref, ActionEventModel.event, ActionEventModel.changeset_id).where(ActionEventModel.user_id == user_id, ActionEventModel.event.in_(("moved", "snoozed", "undone")), ActionEventModel.created_at >= since)
+        return [(r[0], r[1], r[2]) for r in (await self._s.execute(q)).all()]
+
+    async def events_since(self, user_id: str, since: datetime, names: tuple[str, ...]) -> list[dict[str, Any]]:
+        q = select(ActionEventModel).where(ActionEventModel.user_id == user_id, ActionEventModel.event.in_(names), ActionEventModel.created_at >= since).order_by(desc(ActionEventModel.created_at)).limit(2000)
+        return [_event(r) for r in (await self._s.execute(q)).scalars()]
+
+    async def ritual(self, user_id: str, day: str) -> dict[str, Any] | None:
+        r = (await self._s.execute(select(DayRitualModel).where(DayRitualModel.user_id == user_id, DayRitualModel.day == day))).scalars().first()
+        return _ritual(r) if r else None
+
+    async def rituals_since(self, user_id: str, day: str) -> list[dict[str, Any]]:
+        q = select(DayRitualModel).where(DayRitualModel.user_id == user_id, DayRitualModel.day >= day).order_by(DayRitualModel.day)
+        return [_ritual(r) for r in (await self._s.execute(q)).scalars()]
+
+    async def save_ritual(self, user_id: str, row: dict[str, Any]) -> None:
+        r = (await self._s.execute(select(DayRitualModel).where(DayRitualModel.user_id == user_id, DayRitualModel.day == row["day"]))).scalars().first()
+        if r is None:
+            r = DayRitualModel(id=str(uuid.uuid4()), user_id=user_id, day=row["day"])
+            self._s.add(r)
+        r.started_at, r.closed_at, r.must_do, r.summary = row.get("startedAt"), row.get("closedAt"), list(row.get("mustDo") or []), dict(row.get("summary") or {})
+        await self._s.flush()
+
+
+def _ritual(r: DayRitualModel) -> dict[str, Any]:
+    return {"day": r.day, "startedAt": r.started_at, "closedAt": r.closed_at, "mustDo": list(r.must_do or []), "summary": dict(r.summary or {})}
+
