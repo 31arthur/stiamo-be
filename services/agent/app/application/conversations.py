@@ -128,6 +128,8 @@ class ConversationService:
         ids = [c["id"] for c in candidates]
         if CHITTU_ID in ids and await self._agent.orchestrator_on(who):  # Chittu answers: a message about one thing straight to the one who knows, anything wider to Chittu
             agent_id, why = plan_route(message, last, is_follow_up(message))
+            if agent_id in await self._agent.orchestrator_off(who):  # turned off: Chittu answers, with no way to ask it, and says so
+                return CHITTU_ID, f"{why} (turned off)", "chittu"
             if agent_id in ids:
                 return agent_id, why, "chittu" if agent_id == CHITTU_ID else "domain"
             if CHITTU_ID in ids:

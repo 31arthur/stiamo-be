@@ -55,6 +55,8 @@ class PackContext:
     #: The run this is for (its children are the sub-agents it asks), and how to ask one: (agent id, request, workspace) → its run. None unless the agent is an orchestrator.
     run_id: str = ""
     delegate: Callable[[str, str, str | None], Awaitable[Any]] | None = None
+    #: Sub-agents the owner has turned off (agent ids): their ask tools are not offered.
+    off: frozenset[str] = frozenset()
 
 
 class ToolPack(ABC):

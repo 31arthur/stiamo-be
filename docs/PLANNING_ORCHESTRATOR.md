@@ -1,6 +1,6 @@
 # Chittu, the planning orchestrator, and its sub-agents
 
-Status: phase 1 built (delegation core, below); phases 2 to 5 not yet. Written 6 Dec 2026. Decided with the owner: the planning agent **replaces the Assistant** as the one bot; the redesign covers **the agent pages, the app shell and the Telegram messages**.
+Status: phases 1 to 3 built (below); phases 4 and 5 not yet. Written 6 Dec 2026. Decided with the owner: the planning agent **replaces the Assistant** as the one bot; the redesign covers **the agent pages, the app shell and the Telegram messages**.
 
 ## 1. Where we are
 
@@ -122,6 +122,13 @@ Each phase ships on its own, behind the existing behaviour, and is merged only w
 - **Same shape as before:** blocks keep `kind, id, title, start, duration, contact`, so approving a plan books the same way. Workspace plans use the workspace's own work with the rest of the day as bare busy time.
 - **Test set:** `evals/plan_day.jsonl` (6 cases, scored by `score_plan_day`: it fits, what must be placed is, what has no room isn't, the right one comes first). The code plan passes its own set.
 - **Not yet:** a `plan_day` run is not recorded in the run log (the card and text are what is kept); no model has been scored on the set yet (`python -m app.scripts.eval_jobs --job plan_day`); the evening and morning messages show the attribution lines as plain text (sections are phase 4).
+
+## 7c. Phase 3, as built
+
+- **Switches (`/v1/agent/chittu`):** `PUT {enabled?, off?: [agent ids]}` (a field left out keeps its value); `GET` gives each of the team with `on`. Turned off: its `ask_*` tool is not offered to Chittu (`PackContext.off`), and a message about only that one goes to Chittu (`routedBy: "chittu"`, why "(turned off)"), who has no way to ask and says so.
+- **Runs:** a run a sub-agent was asked for carries `parentId` in its summary, so its own list says who asked; `GET /v1/agent/runs/{id}` already gave `parentId` and `children`.
+- **Web (stiamo repo):** the Agents page opens with **Chittu's card** (model, the on/off switch, link to its page) and **one lane per team member** (what it is for, last asked, runs and cost over 30 days, its model, a switch for whether Chittu may ask it, link to its own page); the team no longer repeats in the grid below. The run sheet shows **who asked** (link up) and **the team it asked**, side by side, each linking to its own run, marked "at the same time" when they overlapped. Trigger `delegated` reads "Asked by Chittu".
+- **Not yet:** Chittu's own workflow editor tab; the tree as a drawn timeline (it is cards in a grid, ordered by start); a lane's tools switchable from the lane (they are on each agent's own page); the page was type-checked, built and unit-tested, not yet looked at against the live backend.
 
 ## 8. Risks and how they are held
 
