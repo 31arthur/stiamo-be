@@ -2,6 +2,7 @@
 call per item. It keeps its place until a new request replaces it, survives pauses, nights and restarts, and never shows what is no longer real."""
 
 import json
+from datetime import UTC, datetime, timedelta
 
 from app.domain.actionitems import from_follow_up, from_task
 from app.domain.llm import ChatResult, ToolCall
@@ -383,6 +384,8 @@ async def test_the_mail_bot_can_say_whats_in_the_inbox_walks_it_one_message_at_a
     await connect(rig)
     await choose(rig, agent=PLANNER)
     rig.data.accounts = [{"id": "acc1", "workspace": "sb", "label": "arjun@sb.example.com", "address": "arjun@sb.example.com"}]
+    for m in rig.data.mail:  # the fixture's mail is from October; the bot is asked for the last 60 days, so it is dated from today (it stopped being in range on 3 December)
+        m["date"] = f"{(datetime.now(UTC) - timedelta(days=m['uid'])).date().isoformat()}T10:00:00Z"
     bot = await connect_bot(rig, "777:mailbot", 701, agent="cases", workspace="sb", role="mail")  # (it was set to the case agent: the mail bot answers as Chittu anyway)
     rig.telegram.sent.clear()
     rig.telegram.keyboards.clear()

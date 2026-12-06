@@ -7,7 +7,7 @@ from app.domain.llm import ChatResult, ToolCall
 from app.domain.zones import convert, resolve_zone, say, where_is_the_owner
 
 from .conftest import headers
-from .test_actions import PLANNER, fill
+from .test_actions import PLANNER, TODAY, fill
 from .test_agent_api import choose, connect
 
 
@@ -85,7 +85,8 @@ async def test_items_are_shown_on_the_clock_the_owner_is_on_and_a_move_to_a_time
     await connect(rig)
     await choose(rig, agent=PLANNER)
     await ask(rig, "I'm in Qatar", [("set_timezone", {"place": "Qatar"})])
-    await ask(rig, "today", [("find_items", {"day": "today", "query": "Draft"})])
+    # (asked for by its date: "today" in Qatar is the day before for 2h30 each night, when the task, which is on the India date, would not be on it)
+    await ask(rig, "today", [("find_items", {"day": TODAY.isoformat(), "query": "Draft"})])
     item = (await last_steps(rig))["find_items"]["items"][0]
     # the task is stored at 10:00 India time; in Qatar (2h30 behind) it is 07:30
     assert item["title"] == "Draft the rejoinder" and item["time"] == "07:30"

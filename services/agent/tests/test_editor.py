@@ -5,6 +5,7 @@ import json
 from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
 
+from app.application.editor import editor_settings
 from app.domain import editor as ed
 from app.domain.llm import ChatResult, ToolCall
 
@@ -14,6 +15,9 @@ from .test_availability import press
 from .test_leaks import connect_bot
 
 TODAY = datetime.now(ZoneInfo("Asia/Kolkata")).date()
+#: The writers' room sums up the week on its day (Sunday unless it is changed), and that is one more message than these tests are about: so they are run with a room day that is
+#: never today, whatever day the tests run on (they once failed every Sunday).
+OTHER_DAY = ("mon", "tue", "wed", "thu", "fri", "sat", "sun")[(TODAY.weekday() + 3) % 7]
 STORIES = "/v1/agent/agents/stories"
 OPEN = {"status": "open"}
 
@@ -103,6 +107,7 @@ async def ready(rig, tables):
     await connect(rig)
     await choose(rig, agent=STORIES)
     rig.data.tables = {"tasks": [], "follow-ups": [], **tables}
+    await rig.client.put("/v1/agent/editor/settings", json={"enabled": True, "roomDay": OTHER_DAY}, headers=headers())
     return await connect_bot(rig, "111:pe", 601, workspace="personal", role="planner")
 
 
@@ -178,7 +183,7 @@ async def test_not_now_leaves_a_story_for_its_pace(rig):
     await run(rig)
     await press(rig, bot, next(d for d in last_buttons(rig) if d.startswith("ed:z:")), 2)
     view = (await rig.client.get("/v1/agent/editor", headers=headers())).json()
-    assert view["stories"][0]["snoozedUntil"] == ahead(7) and view["settings"] == {"enabled": True, "roomDay": "sun"}
+    assert view["stories"][0]["snoozedUntil"] == ahead(7) and view["settings"] == {"enabled": True, "roomDay": OTHER_DAY}
     stale = await press(rig, bot, next(d for d in last_buttons(rig) if d.startswith("ed:z:")), 3)
     assert stale.status_code == 200 and any("out of date" in e[2] for e in rig.telegram.edits)
 
@@ -253,3 +258,7 @@ async def test_the_evening_run_brings_the_editor_along(rig):
     await ready(rig, {"stories": [story()], "chapters": [chapter("c1", "s1", 9)]})
     await evening(rig)  # nothing to plan, but a story has gone quiet
     assert any("quiet" in t and "Home loan" in t for _, t in rig.telegram.sent)
+
+
+def test_the_writers_room_is_on_sunday_until_it_is_changed():
+    assert editor_settings(None)["roomDay"] == "sun" and editor_settings({"settings": {"roomDay": "wed"}})["roomDay"] == "wed"

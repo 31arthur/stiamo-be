@@ -120,9 +120,15 @@ async def test_the_evening_run_plans_tomorrow_and_tells_the_phone(rig):
     rig.app.state.daily.stop("u1")
     text = strip_markup(next(t for _, t in rig.telegram.sent if "Proposed times" in t))
     assert "Plan ·" in text and "09:30 Call the advocate" in text and "Tap Approve to book them" in text
-    plans = (await rig.client.get(PLANS, headers=headers())).json()["plans"]
+    # The phone is told while the run is still finishing (the plan is committed just after), so what was kept is waited for, not looked at once.
+    plans, runs = [], []
+    for _ in range(100):
+        plans = (await rig.client.get(PLANS, headers=headers())).json()["plans"]
+        runs = (await rig.client.get("/v1/agent/agents/daily-planner/runs", headers=headers())).json()["items"]
+        if plans and runs:
+            break
+        await asyncio.sleep(0.05)
     assert plans and plans[0]["status"] == "proposed"
-    runs = (await rig.client.get("/v1/agent/agents/daily-planner/runs", headers=headers())).json()["items"]
     assert runs[0]["trigger"] == "evening"
 
 
