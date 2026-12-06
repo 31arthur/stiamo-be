@@ -262,6 +262,8 @@ class RunRecord:
     channel: str | None = None
     #: Which version of a workflow agent ran (0 for chat agents).
     version: int = 0
+    #: The run that asked this one (Chittu's, when a sub-agent was asked), so a run is a tree.
+    parent_id: str | None = None
     #: The agent's name at the time, for the usage history.
     agent_name: str = ""
     #: The workspace it ran under (its data was limited to that one); empty when it saw every workspace.
@@ -305,6 +307,10 @@ class RunLog(ABC):
 
     @abstractmethod
     async def get(self, user_id: str, run_id: str) -> RunRecord | None: ...
+
+    @abstractmethod
+    async def children(self, user_id: str, parent_id: str) -> list[RunRecord]:
+        """Light copies of the runs a run asked for, oldest first."""
 
     @abstractmethod
     async def since(self, user_id: str, agent_id: str, since: datetime) -> list[RunRecord]:

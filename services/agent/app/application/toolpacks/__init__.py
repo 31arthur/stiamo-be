@@ -52,6 +52,9 @@ class PackContext:
     rapport: Any = None
     #: Headlines from the news agents, three at a time (application/headlines.py).
     headlines: Any = None
+    #: The run this is for (its children are the sub-agents it asks), and how to ask one: (agent id, request, workspace) → its run. None unless the agent is an orchestrator.
+    run_id: str = ""
+    delegate: Callable[[str, str, str | None], Awaitable[Any]] | None = None
 
 
 class ToolPack(ABC):

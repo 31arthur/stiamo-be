@@ -39,6 +39,7 @@ from app.presentation.routers import (
     alerts,
     attention,
     campaigns,
+    chittu as chittu_routes,
     availability,
     botdesk,
     channels,
@@ -284,6 +285,7 @@ def create_app(settings: Settings | None = None, *, link_preview=None, mail_even
     app.include_router(mailwatch.router)
     app.include_router(queue_routes.router)
     app.include_router(botdesk.router)
+    app.include_router(chittu_routes.router)
     app.include_router(day_routes.router)
     app.include_router(actionitems.router)
     app.include_router(rapport_routes.router)

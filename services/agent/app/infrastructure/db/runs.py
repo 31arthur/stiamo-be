@@ -17,7 +17,7 @@ def _entity(r: RunModel, *, light: bool = False) -> RunRecord:
         provider=r.provider, model=r.model, thinking=r.thinking, input=r.input,
         user_message="" if light else r.user_message, system_prompt="" if light else r.system_prompt,
         tools=[] if light else list(r.tools or []), steps=[] if light else list(r.steps or []), steps_count=r.steps_count,
-        output=r.output, found_count=r.found_count, error=r.error, usage=dict(r.usage or {}), channel=r.channel, version=r.version, workspace=r.workspace or "", trace=[] if light else list(r.trace or []),
+        output=r.output, found_count=r.found_count, error=r.error, usage=dict(r.usage or {}), channel=r.channel, version=r.version, workspace=r.workspace or "", trace=[] if light else list(r.trace or []), parent_id=r.parent_id,
     )
 
 
@@ -37,7 +37,7 @@ class SqlRunLog(RunLog):
                 id=rec.id, user_id=rec.user_id, agent_id=rec.agent_id, trigger=rec.trigger, status=rec.status, started_at=rec.started_at,
                 duration_ms=rec.duration_ms, provider=rec.provider, model=rec.model, thinking=rec.thinking, input=rec.input,
                 user_message=rec.user_message, system_prompt=rec.system_prompt, tools=rec.tools, steps=rec.steps, steps_count=len(rec.steps), output=rec.output,
-                found_count=rec.found_count, error=rec.error, usage=rec.usage, channel=rec.channel, version=rec.version, workspace=rec.workspace, trace=rec.trace,
+                found_count=rec.found_count, error=rec.error, usage=rec.usage, channel=rec.channel, version=rec.version, workspace=rec.workspace, trace=rec.trace, parent_id=rec.parent_id,
             ))
             u = rec.usage or {}
             cost = u.get("cost")
@@ -66,6 +66,11 @@ class SqlRunLog(RunLog):
         async with self._factory() as s:
             row = await s.get(RunModel, run_id)
             return _entity(row) if row and row.user_id == user_id else None
+
+    async def children(self, user_id: str, parent_id: str) -> list[RunRecord]:
+        async with self._factory() as s:
+            rows = (await s.execute(select(RunModel).where(RunModel.user_id == user_id, RunModel.parent_id == parent_id).order_by(RunModel.started_at))).scalars().all()
+            return [_entity(r, light=True) for r in rows]
 
     async def since(self, user_id: str, agent_id: str, since: datetime) -> list[RunRecord]:
         async with self._factory() as s:

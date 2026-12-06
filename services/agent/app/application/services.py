@@ -207,6 +207,8 @@ class AgentService:
     zone_changed: Any = None
     #: Chittu's one-at-a-time list on Telegram, set by the app once the channels exist.
     queue: Any = None
+    #: Asks an agent as a run of its own, in a session of its own (so several can run at once): the app sets it. For an orchestrator's delegations.
+    sub_chat: Any = None
     #: Rapport plans (application/rapport.py), set by the app once the channels exist.
     rapport: Any = None
     #: Headlines, three at a time (application/headlines.py), set by the app once the channels exist.
@@ -397,6 +399,18 @@ class AgentService:
                 out.append({"id": a.id, "name": a.name, "description": a.description, "suggestions": list(a.suggestions)})
         return out
 
+    async def orchestrator_on(self, who: Who) -> bool:
+        """Whether Chittu, the orchestrator, answers the conversations (off: the older assistant that picks one agent)."""
+        return bool(((await self._load(who)).planner or {}).get("orchestrator", {}).get("enabled"))
+
+    async def set_orchestrator(self, who: Who, enabled: bool) -> bool:
+        s = await self._load(who)
+        planner = dict(s.planner or {})
+        planner["orchestrator"] = {"enabled": bool(enabled)}
+        s.planner = planner
+        await self._repo.save(s)
+        return bool(enabled)
+
     async def jev_ready(self, who: Who) -> bool:
         """Whether the decision model is on and has what it needs to run."""
         s = await self._load(who)
@@ -480,7 +494,7 @@ class AgentService:
 
     # --- asking ----------------------------------------------------------------------------------------------
 
-    async def _prepare(self, who: Who, token: str, agent: AgentDefinition, channel: str, prompt: PromptConfig | None = None, channel_id: str | None = None, workspace: str | None = None, plan_for: str | None = None) -> Prepared:
+    async def _prepare(self, who: Who, token: str, agent: AgentDefinition, channel: str, prompt: PromptConfig | None = None, channel_id: str | None = None, workspace: str | None = None, plan_for: str | None = None, run_id: str = "", can_delegate: bool = False) -> Prepared:
         """Builds the agent for this person: their tools (from the agent's packs, bound to their data) and the prompt's variables."""
         s = await self._load(who)
         today = local_today(s).isoformat()
@@ -494,13 +508,14 @@ class AgentService:
             data = ScopedData(data, scope)  # a workspace's assistant sees that workspace's data only
         ctx = PackContext(data, today, decisions, decision.get("modelId") or DECISION_MODELS[0]["id"], lambda: self._waiting(who, scope), self._proposer(who, agent.id, channel_id), channel != "the evening plan", scope,
                           jobs=self.job_runners(s), actions=self.actions, who=who, token=token, actor="chittu" if agent.id == "daily-planner" else agent.id, queue=self.queue, channel=channel, channel_id=channel_id,
-                          zone=where_is_the_owner(s.planner, datetime.now(UTC))[0], home=where_is_the_owner(s.planner, datetime.now(UTC))[1], set_zone=lambda zone, back: self.set_zone(who, zone, back), rapport=self.rapport, headlines=self.headlines)
+                          zone=where_is_the_owner(s.planner, datetime.now(UTC))[0], home=where_is_the_owner(s.planner, datetime.now(UTC))[1], set_zone=lambda zone, back: self.set_zone(who, zone, back), rapport=self.rapport, headlines=self.headlines,
+                          run_id=run_id, delegate=self._delegator(who, token, channel, channel_id, scope, run_id) if can_delegate and self.sub_chat is not None else None)
         tools: list[Tool] = []
         tool_packs: dict[str, str] = {}
         context: dict[str, Any] = {"today": today, "user": saved_name(s.planner) or who.name, "user_full": saved_full_name(s.planner) or saved_name(s.planner) or who.name, "channel": channel}
         for name in agent.packs:
             pack = self._registry.packs.get(name)
-            made = [Tool(enrich(t.spec), t.label, t.run) for t in await pack.tools(ctx)]  # every tool carries its full card
+            made = [Tool(enrich(t.spec), t.label, t.run, t.parallel) for t in await pack.tools(ctx)]  # every tool carries its full card
             tools += made
             tool_packs.update({t.spec.name: name for t in made})
             context.update(await pack.context(ctx))
@@ -609,7 +624,7 @@ class AgentService:
     def _tools_for(package: Package, tools: list[Tool]) -> list[Tool]:
         """The tools the person left on, with the descriptions they gave them."""
         by_name = {t.name: t for t in package.tools}
-        return [Tool(by_name[t.spec.name], t.label, t.run) for t in tools if t.spec.name in by_name]
+        return [Tool(by_name[t.spec.name], t.label, t.run, t.parallel) for t in tools if t.spec.name in by_name]
 
     async def preview(self, who: Who, token: str, agent_id: str, question: str, prompt: PromptConfig | None = None) -> dict[str, Any]:
         """Exactly what would be sent to the model for this question, so the prompt can be judged before it is used."""
@@ -620,15 +635,16 @@ class AgentService:
 
     async def chat(
         self, who: Who, token: str, agent_id: str, message: str, history: list[dict[str, Any]] | None = None, channel: str = "the web app",
-        *, trigger: str = "chat", channel_id: str | None = None, preface: str = "", workspace: str | None = None, plan_for: str | None = None, entry: str | None = None, source: str = "",
+        *, trigger: str = "chat", channel_id: str | None = None, preface: str = "", workspace: str | None = None, plan_for: str | None = None, entry: str | None = None, source: str = "", parent_run_id: str | None = None,
     ) -> AgentRun:
         """Asks an agent. Every question that reaches a model is kept in the run log, whether it worked or not."""
         agent = await self._def(who, agent_id)
+        run_id = str(uuid.uuid4())
         message = message.strip()
         if not message:
             raise ValidationFailed("Ask something first.")
         try:
-            p = await self._prepare(who, token, agent, channel, channel_id=channel_id, workspace=workspace, plan_for=plan_for)
+            p = await self._prepare(who, token, agent, channel, channel_id=channel_id, workspace=workspace, plan_for=plan_for, run_id=run_id, can_delegate="delegate" in agent.packs and parent_run_id is None)
         except AiError as exc:
             raise ValidationFailed(str(exc)) from exc
         sel, _ = self._selection(p.settings, agent.id)
@@ -642,13 +658,13 @@ class AgentService:
         if self.engine == "flow" or agent.id in p.settings.flows or agent.id in p.settings.custom_agents:  # the agent as an n8n-style workflow of items (flowrun.py)
             from app.application.flowrun import FlowRunner
 
-            return await FlowRunner(self).run(who, token, agent, message, past, preface, channel, trigger=trigger, channel_id=channel_id, prepared=p, entry=entry, source=source)
+            return await FlowRunner(self).run(who, token, agent, message, past, preface, channel, trigger=trigger, channel_id=channel_id, prepared=p, entry=entry, source=source, run_id=run_id, parent_id=parent_run_id)
         asked = f"{preface}\n\nThe person's latest message:\n{message}" if preface else message
         pkg = build_package(p.config, [t.spec for t in p.tools], p.context, asked)
         client = self._llm(sel["providerId"], p.settings.keys[sel["providerId"]])
 
         record = RunRecord(
-            id=str(uuid.uuid4()), user_id=who.user_id, agent_id=agent.id, trigger=trigger, status="ok", started_at=datetime.now(UTC),
+            id=run_id, user_id=who.user_id, agent_id=agent.id, trigger=trigger, status="ok", started_at=datetime.now(UTC), parent_id=parent_run_id,
             provider=sel["providerId"], model=sel["modelId"], thinking=sel.get("thinking", "off"), input=message[:MAX_INPUT_CHARS],
             user_message=pkg.user[:MAX_INPUT_CHARS * 2], system_prompt=pkg.system, tools=[t.name for t in pkg.tools], channel=channel_id, agent_name=agent.name, workspace=p.scope,
         )
@@ -668,6 +684,15 @@ class AgentService:
         finally:
             record.duration_ms = int((time.monotonic() - began) * 1000)
             await self._keep(record)
+
+    def _delegator(self, who: Who, token: str, channel: str, channel_id: str | None, scope: str | None, run_id: str):
+        """What an orchestrator's tools call to ask a sub-agent: it runs as its own run (a child of this one), in a session of its own, so several can run at once."""
+
+        async def ask(agent_id: str, request: str, workspace: str | None) -> AgentRun:
+            assert self.sub_chat is not None
+            return await self.sub_chat(who, token, agent_id, request, channel=channel, channel_id=channel_id, workspace=workspace or scope, parent_run_id=run_id)
+
+        return ask
 
     async def _keep(self, record: RunRecord) -> None:
         """Logging is for people to look back on: it must never be the reason a question fails."""
@@ -706,6 +731,7 @@ class AgentService:
         return {
             **self._run_summary(r), "input": r.input, "output": r.output, "thinking": r.thinking, "userMessage": r.user_message,
             "systemPrompt": r.system_prompt, "tools": r.tools, "steps": r.steps, "usage": r.usage, "channel": r.channel, "workspace": r.workspace, "trace": r.trace,
+            "parentId": r.parent_id, "children": [self._run_summary(c) for c in await self._runs.children(who.user_id, r.id)],
         }
 
     # --- workflows in the n8n form: nodes, connections, items ---------------------------------------------------------------

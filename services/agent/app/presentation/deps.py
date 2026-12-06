@@ -99,6 +99,19 @@ def build_services(app: FastAPI, session: AsyncSession) -> tuple[AgentService, C
     s = app.state
     agent = AgentService(SqlSettingsRepository(session, s.box), s.registry, s.runs, SqlWorkflowRepository(session), s.llm_factory, s.decision_factory, s.data_factory, s.settings.max_steps, SqlProposalRepository(session))
     agent.engine = s.settings.engine
+
+    async def sub_chat(who: Who, token: str, agent_id: str, message: str, **kw: Any):
+        """A delegation: the agent is asked in a session of its own, which is committed when it answers (what it proposed or planned stays)."""
+        async with s.session_factory() as own:
+            try:
+                out = await build_services(app, own)[0].chat(who, token, agent_id, message, None, kw.pop("channel", "the web app"), trigger="delegated", **kw)
+                await own.commit()
+                return out
+            except Exception:
+                await own.rollback()
+                raise
+
+    agent.sub_chat = sub_chat
     agent.actions = ActionService(SqlActionRepository(session), s.data_factory, lambda: s.clock(), zones_of(session, s))
     box: list[ChannelService] = []  # (the channels are made after the agent, and the agent sends through them)
     agent.notify = lambda who, workspace, text: box[0].tell(who, workspace, text)

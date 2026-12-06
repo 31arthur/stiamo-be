@@ -13,6 +13,7 @@ from app.application.ports import Conversation, ConversationRepository, Proposal
 from app.application.runner import AgentRun
 from app.application.services import AgentService, Who
 from app.domain.agents import WORKSPACES
+from app.domain.delegation import BY_AGENT, CHITTU_ID, plan_route
 from app.domain.llm import AiError
 from app.domain.orchestrator import (
     ORCHESTRATOR_ID,
@@ -125,6 +126,12 @@ class ConversationService:
         """Which agent should answer, why, and how it was decided. A message that goes on from the last answer stays with that agent (no
         model needed); otherwise the decision model (Jev) chooses when it is on, and plain rules when it is not or can't be reached."""
         ids = [c["id"] for c in candidates]
+        if CHITTU_ID in ids and await self._agent.orchestrator_on(who):  # Chittu answers: a message about one thing straight to the one who knows, anything wider to Chittu
+            agent_id, why = plan_route(message, last, is_follow_up(message))
+            if agent_id in ids:
+                return agent_id, why, "chittu" if agent_id == CHITTU_ID else "domain"
+            if CHITTU_ID in ids:
+                return CHITTU_ID, f"{why} (the one who knows isn't here)", "chittu"
         if len(ids) == 1:
             return ids[0], "the only agent here", "only"
         if last in ids and is_follow_up(message):
@@ -143,6 +150,10 @@ class ConversationService:
     async def _orchestrated(self, who: Who, token: str, c: Conversation, message: str, *, channel_name: str = ASSISTANT, channel_id: str | None = None, trigger: str = "assistant") -> dict[str, Any]:
         """One message to the assistant: choose the agent, tell it what the conversation has established, and keep what comes back."""
         candidates = await self._agent.visible_agents(who, c.workspace)
+        if await self._agent.orchestrator_on(who):  # Chittu replaces the all-in-one planner; the team is Chittu and the ones it asks
+            candidates = [a for a in candidates if a["id"] != "daily-planner"]
+        else:
+            candidates = [a for a in candidates if a["id"] != CHITTU_ID and a["id"] not in BY_AGENT or a["id"] in ("cases", "stories")]
         if not candidates:
             raise ValidationFailed("No agent is set up to work here yet. Choose which workspaces an agent is shown in under Developer.")
         last = next((t.get("agentId") for t in reversed(c.turns) if t.get("agentId")), None)
