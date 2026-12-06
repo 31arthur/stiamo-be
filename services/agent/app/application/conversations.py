@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import uuid
+from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
@@ -51,6 +52,8 @@ def _iso(d: datetime) -> str:
 class ConversationService:
     def __init__(self, repo: ConversationRepository, agent: AgentService, proposals: ProposalRepository) -> None:
         self._repo, self._agent, self._proposals = repo, agent, proposals
+        #: What the owner has taught a bot, as a block for its instructions: (who, channel id) -> text (see application/teaching.py).
+        self.taught: Callable[[Who, str], Awaitable[str]] | None = None
 
     @staticmethod
     def summary(c: Conversation) -> dict[str, Any]:
@@ -148,6 +151,10 @@ class ConversationService:
         scope = scope_line(c.workspace)
         if scope:
             preface = f"{scope}\n\n{preface}".strip()
+        if channel_id and self.taught is not None:  # what the owner has taught this bot (see application/teaching.py)
+            rules = await self.taught(who, channel_id)
+            if rules:
+                preface = f"{rules}\n\n{preface}".strip()
         run = await self._agent.chat(who, token, agent_id, message, [], channel_name, trigger=trigger, channel_id=channel_id, preface=preface, workspace=c.workspace if c.workspace != "all" else None, source="orchestrator")
         name = next(a["name"] for a in candidates if a["id"] == agent_id)
         turn = self._turn(message, run, agentId=agent_id, agentName=name, routedBy=by, why=why, gist=gist_of(run.found))

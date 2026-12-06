@@ -497,3 +497,45 @@ class DayRitualModel(Base):
 
     __table_args__ = (UniqueConstraint("user_id", "day", name="uq_day_rituals_day"),)
 
+
+class BotFeedbackModel(Base):
+    """Why the owner took a line off a bot's desk: one row per line, kept for a month."""
+
+    __tablename__ = "bot_feedback"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    user_id: Mapped[str] = mapped_column(String(36))
+    channel_id: Mapped[str] = mapped_column(String(36))
+    #: What sort of line: proposal, plan, alert, walking, delivery.
+    entry_kind: Mapped[str] = mapped_column(String(12))
+    title: Mapped[str] = mapped_column(String(200), default="")
+    #: Where it came from (a sender, an agent).
+    source: Mapped[str] = mapped_column(String(200), default="")
+    workspace: Mapped[str] = mapped_column(String(16), default="")
+    #: not_here, done, wrong_time, never.
+    reason: Mapped[str] = mapped_column(String(12))
+    at: Mapped[datetime] = mapped_column(UTCDateTime)
+
+    __table_args__ = (Index("ix_bot_feedback_bot", "user_id", "channel_id", "at"),)
+
+
+class BotRuleModel(Base):
+    """A rule the owner taught a bot, in words: proposed by the bot after repeated answers, then approved or refused by the owner."""
+
+    __tablename__ = "bot_rules"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    user_id: Mapped[str] = mapped_column(String(36))
+    channel_id: Mapped[str] = mapped_column(String(36))
+    text: Mapped[str] = mapped_column(String(300))
+    #: note (told to the bot) or mute_sender (also stops that sender's alerts).
+    kind: Mapped[str] = mapped_column(String(12), default="note")
+    params: Mapped[dict[str, Any]] = mapped_column(Json, default=dict)
+    #: proposed, approved, dismissed.
+    status: Mapped[str] = mapped_column(String(10), default="proposed")
+    evidence: Mapped[int] = mapped_column(Integer, default=0)
+    created_at: Mapped[datetime] = mapped_column(UTCDateTime)
+    decided_at: Mapped[datetime | None] = mapped_column(UTCDateTime)
+
+    __table_args__ = (Index("ix_bot_rules_bot", "user_id", "channel_id", "status"),)
+
