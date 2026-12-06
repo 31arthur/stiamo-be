@@ -185,6 +185,32 @@ def score_rule_wording(name: str, out: dict[str, Any], expect: dict[str, Any]) -
     return CaseScore(name, 3, 3 - len(misses), misses)
 
 
-SCORERS = {"margin_notes": score_margin_notes, "find_story": score_find_story, "next_openings": score_next_openings, "suggest_chance": score_suggest_chance,
+def score_plan_day(name: str, out: dict[str, Any], expect: dict[str, Any]) -> CaseScore:
+    """A day plan: it fits (one point), what must be placed is, what has no room is not, and the first block is the one that comes first."""
+    from app.domain.dayplan import check_blocks
+
+    blocks = out.get("blocks") or []
+    ids = [b.get("id") for b in blocks]
+    misses = []
+    points = 1
+    if problems := check_blocks(blocks, [tuple(x) for x in expect.get("busy", [])], [tuple(x) for x in expect.get("calls", [])]):
+        misses.append(f"does not fit: {problems[0]}")
+    for i in expect.get("placed", []):
+        points += 1
+        if i not in ids:
+            misses.append(f"{i} was not placed")
+    for i in expect.get("left", []):
+        points += 1
+        if i in ids:
+            misses.append(f"{i} was placed but has no room")
+    if "first" in expect:
+        points += 1
+        first = min(blocks, key=lambda b: b["start"])["id"] if blocks else None
+        if first != expect["first"]:
+            misses.append(f"first is {first}, not {expect['first']}")
+    return CaseScore(name, points, points - len(misses), misses)
+
+
+SCORERS = {"plan_day": score_plan_day, "margin_notes": score_margin_notes, "find_story": score_find_story, "next_openings": score_next_openings, "suggest_chance": score_suggest_chance,
            "lens_router": score_router, "reaction": score_reaction, "people_in_text": score_people, "construct": score_construct, "wording": score_wording, "rule_wording": score_rule_wording,
            **{f"lens_{k}": score_lens for k in ("talks", "decides", "wants", "under_pressure", "trust", "moved_by")}}

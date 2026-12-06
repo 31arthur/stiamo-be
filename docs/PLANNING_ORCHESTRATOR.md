@@ -112,6 +112,17 @@ Each phase ships on its own, behind the existing behaviour, and is merged only w
 - **Run tree:** `agent_runs.parent_id` (migration 0030); `GET /v1/agent/runs/{id}` gives `parentId` and `children`; a delegated run has trigger `delegated` and the same workspace as the turn.
 - **Not yet:** the plan from briefs (phase 2), the agent pages and run tree view (3), Telegram sections (4), the shell (5); a per-sub-agent on/off switch; the answer-grounding check as an eval set (`domain/delegation.grounded` is the check, no set yet).
 
+## 7b. Phase 2, as built
+
+- **When:** only while Chittu's switch is on. `DayPlanService.generate` then places the day from briefs; off, the older planner agent makes the plan exactly as before.
+- **The briefs are built by code, from the records** (`application/planbrief.py`), so they are always true to them and cost no model call: Calendar (fixed things, free windows, stretches where only calls fit, busy time), Doer (tasks and calls to place, with how long each was put off), Inbox (mail action items still open, for the workspace), People (calls promised for that day). The four are gathered at once; one that can't be read becomes an empty brief that says why.
+- **One planning job, `plan_day`** (`domain/planbrief.py`, registered in `ALL_JOBS`, so it can have its own model like every job): given the merged brief it places the work. `check` keeps only real items, refuses overlaps, anything outside the free time, a task in a call-only stretch, or an empty answer when there is work and room; the model hears the problem and answers once more.
+- **Fallback:** with no model, or when the job fails twice, `fallback_plan` places the work by code (promised, then priority, then longest put off; first quarter hour that fits), and says what had no room. A plan always comes out.
+- **Attribution:** each block carries `why` and `by` (Doer, People or Inbox); the briefing card's items are tagged with who asked for them; the briefing text ends with a line for each of the team (what it saw, what came of it) and `Not seen: …` for a brief that could not be read.
+- **Same shape as before:** blocks keep `kind, id, title, start, duration, contact`, so approving a plan books the same way. Workspace plans use the workspace's own work with the rest of the day as bare busy time.
+- **Test set:** `evals/plan_day.jsonl` (6 cases, scored by `score_plan_day`: it fits, what must be placed is, what has no room isn't, the right one comes first). The code plan passes its own set.
+- **Not yet:** a `plan_day` run is not recorded in the run log (the card and text are what is kept); no model has been scored on the set yet (`python -m app.scripts.eval_jobs --job plan_day`); the evening and morning messages show the attribution lines as plain text (sections are phase 4).
+
 ## 8. Risks and how they are held
 
 | Risk | Hold |
