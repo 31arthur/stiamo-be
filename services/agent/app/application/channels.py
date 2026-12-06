@@ -17,6 +17,7 @@ from app.application.proposals import ProposalService, verdict_of
 from app.application.runner import AgentRun
 from app.application.services import AgentService, Who
 from app.domain.agents import WORKSPACES
+from app.domain.botdesk import route
 from app.domain.dial import call_rows
 from app.domain.llm import AiError
 from app.domain.orchestrator import ORCHESTRATOR_ID
@@ -359,12 +360,8 @@ class ChannelService:
         """The linked Telegram bots something about a workspace goes to, and whether they are that workspace's own. Its bot for that purpose, else
         its everything-bot; with neither, the general bots (which see every workspace anyway); never another workspace's bot."""
         bots = [c for c in await self._repo.for_user(who.user_id) if c.kind == "telegram" and c.public.get("paired")]
-        own = [c for c in bots if workspace and c.public.get("workspace") == workspace]
-        chosen = [c for c in own if role_of(c) == role] or [c for c in own if role_of(c) == "assistant"]
-        if chosen:
-            return chosen, True
-        general = [c for c in bots if not c.public.get("workspace")]
-        return (general, False) if general else (own, bool(own))
+        ids, own = route([{"id": c.id, "workspace": c.public.get("workspace"), "role": role_of(c)} for c in bots], workspace, role)
+        return [c for c in bots if c.id in ids], own
 
     async def push(self, who: Who, html: str, buttons: list[list[dict[str, str]]] | None = None, workspace: str | None = None, summary: str = "", kind: str = "alert", role: str = "mail") -> list[dict[str, Any]]:
         """Sends a message with buttons to the Telegram chats a workspace's alert or plan is for: its own bot for that purpose, or if it has none the

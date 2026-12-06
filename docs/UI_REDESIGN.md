@@ -86,7 +86,7 @@ Skills are the tool packs a bot may use, each with a "try it" that runs the exis
 
 1. Shared row, tokens and keyboard: one `ItemRow`, used by Now and every list.
 2. Shell: six places, same in every workspace, workspace profile instead of page toggles; merge Tasks, Follow-ups and Meetings list pages into Now filters; merge Today and Calendar into Day.
-3. Bot desk, read-only: list bots and show their queues from the four sources.
+3. Bot desk, read-only: list bots and show their queues from the four sources. (Built: `GET /v1/agent/bots`, `GET /v1/agent/bots/{id}/queue`, Bots > Desks. Availability questions are not on a desk yet.)
 4. Bot desk, editing: remove, snooze, move, clear, undo.
 5. Rituals: start and close of day, capacity bar, carry rule, weekly review.
 6. Teaching: removal reasons, proposed rules, taught rules tab, scorecard.

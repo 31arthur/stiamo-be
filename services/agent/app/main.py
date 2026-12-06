@@ -40,6 +40,7 @@ from app.presentation.routers import (
     attention,
     campaigns,
     availability,
+    botdesk,
     channels,
     conversations,
     dayplans,
@@ -281,6 +282,7 @@ def create_app(settings: Settings | None = None, *, link_preview=None, mail_even
     app.include_router(alerts.router)
     app.include_router(mailwatch.router)
     app.include_router(queue_routes.router)
+    app.include_router(botdesk.router)
     app.include_router(actionitems.router)
     app.include_router(rapport_routes.router)
     app.include_router(campaigns.router)
