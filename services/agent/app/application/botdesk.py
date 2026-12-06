@@ -1,4 +1,5 @@
-"""The bot desk: what each Telegram bot is holding for the owner right now, from every place it lives, in one shape. Read only: it looks, it changes nothing.
+"""The bot desk: what each Telegram bot is holding for the owner right now, from every place it lives, in one shape. The owner can take a line off a desk, clear a group, and
+undo either: taking a line off only closes it where it lives (a proposal is dropped, a plan dismissed, an alert handled, a list entry set aside), never the thing it was about.
 
 Waiting on you: proposals asked in that chat, day plans nobody has answered, mail alerts still open. The walking list: Chittu's one-at-a-time list. Scheduled: what the bot
 will send by itself and when. Failed: what could not be delivered lately.
@@ -6,15 +7,16 @@ will send by itself and when. Failed: what could not be delivered lately.
 
 from __future__ import annotations
 
-from collections.abc import Awaitable, Callable
+from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
-from stiamo_common.errors import NotFound
+from stiamo_common.errors import NotFound, ValidationFailed
 
 from app.application.channels import ChannelService
-from app.application.dayplans import DayPlanService, chittu_settings, today_in
-from app.application.ports import AlertRepository, DayPlanRepository, DeliveryLog, ProposalRepository
+from app.application.dayplans import DayPlanService, today_in
+from app.application.ports import AlertRepository, DayPlanRepository, DeliveryLog, ProposalRepository, SettingsRepository, UserSettings
+from app.application.queue import QueueService
 from app.application.services import Who
 from app.domain.botdesk import GROUPS, entry, route
 
@@ -36,10 +38,11 @@ class BotDeskService:
         alerts: AlertRepository,
         deliveries: DeliveryLog,
         day_plans: DayPlanService,
-        walking: Callable[[Who, str], Awaitable[dict[str, Any]]],
+        queue: QueueService,
+        settings: SettingsRepository,
         now: Callable[[], datetime] = lambda: datetime.now(UTC),
     ) -> None:
-        self._channels, self._proposals, self._plans, self._alerts, self._deliveries, self._day_plans, self._walking, self._now = channels, proposals, plans, alerts, deliveries, day_plans, walking, now
+        self._channels, self._proposals, self._plans, self._alerts, self._deliveries, self._day_plans, self._queue, self._settings, self._now = channels, proposals, plans, alerts, deliveries, day_plans, queue, settings, now
 
     async def _bots(self, who: Who) -> list[dict[str, Any]]:
         out = []
@@ -79,7 +82,7 @@ class BotDeskService:
                 state = "waiting for your words" if a.awaiting else ("draft ready" if a.draft else "asked")
                 put(a.workspace or None, "mail", entry("alert", a.id, a.subject or "(no subject)", why=a.action or a.summary[:160], state=state, since=_iso(a.created_at), source=a.sender_name or a.sender_address, workspace=a.workspace))
 
-        queue = (await self._walking(who, token)).get("queue")
+        queue = (await self._queue.view(who, token)).get("queue")
         if queue and queue.get("status") in ("waiting", "active", "paused"):
             left = [e for e in queue["entries"] if e["state"] in ("pending", "shown")]
             for n, e in enumerate(left, 1):
@@ -97,7 +100,25 @@ class BotDeskService:
             if d.created_at and d.created_at >= now - FAILED_SINCE:
                 role = "mail" if d.kind == "alert" else ("planner" if d.kind in ("plan", "reminder") else "assistant")
                 put(d.workspace, role, entry("delivery", d.id, d.summary or d.kind, why=d.error[:160], state="not delivered", since=_iso(d.created_at), source=d.kind, workspace=d.workspace, group="failed"))
+        cleared = await self._cleared(who)
+        for bot_id, lines in desks.items():  # what the owner has already cleared is not shown again
+            desks[bot_id] = [e for e in lines if e["group"] != "failed" or not cleared.get(bot_id) or (e["since"] or "") > cleared[bot_id]]
         return desks
+
+    async def _cleared(self, who: Who) -> dict[str, str]:
+        """When each bot's failed deliveries were last cleared, by bot id."""
+        row = await self._settings.get(who.user_id)
+        return dict(((row.planner if row else None) or {}).get("desk", {}).get("cleared") or {})
+
+    async def _set_cleared(self, who: Who, bot_id: str, at: str | None) -> None:
+        row = await self._settings.get(who.user_id) or UserSettings(who.user_id, who.email)
+        planner = dict(row.planner or {})
+        cleared = {k: v for k, v in dict((planner.get("desk") or {}).get("cleared") or {}).items() if k != bot_id}
+        if at:
+            cleared[bot_id] = at
+        planner["desk"] = {"cleared": cleared}
+        row.planner = planner
+        await self._settings.save(row)
 
     async def bots(self, who: Who, token: str) -> list[dict[str, Any]]:
         bots = await self._bots(who)
@@ -116,3 +137,104 @@ class BotDeskService:
             raise NotFound("No such bot.")
         lines = (await self._entries(who, token, bots))[channel_id]
         return {"bot": {**bot, "scope": bot["workspace"] or "all", "roleLabel": ROLE_LABEL.get(bot["role"], bot["role"])}, "groups": {g: [e for e in lines if e["group"] == g] for g in GROUPS}}
+
+    # --- steering a desk ----------------------------------------------------------------------------------------------------------------------
+
+    async def _close(self, who: Who, kind: str, id_: str) -> dict[str, Any]:
+        """Closes one line where it lives. Returns the step that puts it back."""
+        now = self._now()
+        if kind == "proposal":
+            p = await self._proposals.get(who.user_id, id_)
+            if p is None or p.status != "pending":
+                raise NotFound("That question has already been answered.")
+            p.status, p.decided_at = "dropped", now
+            await self._proposals.save(p)
+            return {"op": "proposal", "id": id_}
+        if kind == "plan":
+            plan = await self._plans.get(who.user_id, id_)
+            if plan is None or plan.status != "proposed":
+                raise NotFound("That plan has already been answered.")
+            plan.status, plan.decided_at = "dismissed", now
+            await self._plans.save(plan)
+            return {"op": "plan", "id": id_}
+        if kind == "alert":
+            a = await self._alerts.get(id_)
+            if a is None or a.user_id != who.user_id or a.status != "open":
+                raise NotFound("That alert is already dealt with.")
+            a.status, a.updated_at = "handled", now
+            await self._alerts.save(a)
+            return {"op": "alert", "id": id_}
+        if kind == "walking":
+            queue_id, _, ref = id_.partition(":")
+            await self._queue.drop_entry(who, queue_id, ref)
+            return {"op": "walking", "id": id_}
+        raise ValidationFailed("That line can't be removed from here.")
+
+    async def remove(self, who: Who, token: str, channel_id: str, kind: str, id_: str) -> dict[str, Any]:
+        """Takes one line off a bot's desk."""
+        line = next((e for e in (await self._entries(who, token, await self._bots(who))).get(channel_id, []) if e["kind"] == kind and e["id"] == id_), None)
+        if line is None:
+            raise NotFound("That is not on this bot's desk any more.")
+        return {"removed": 1, "title": line["title"], "undo": [await self._close(who, kind, id_)]}
+
+    async def clear(self, who: Who, token: str, channel_id: str, group: str) -> dict[str, Any]:
+        """Clears a whole group from a bot's desk: what waits on you is closed line by line, the walking list is set aside, failures are marked as seen."""
+        bots = await self._bots(who)
+        if all(b["id"] != channel_id for b in bots):
+            raise NotFound("No such bot.")
+        lines = (await self._entries(who, token, bots))[channel_id]
+        steps: list[dict[str, Any]] = []
+        if group == "waiting":
+            for e in [e for e in lines if e["group"] == "waiting"]:
+                steps.append(await self._close(who, e["kind"], e["id"]))
+        elif group == "walking":
+            queue = (await self._queue.view(who, token)).get("queue")
+            if any(e["group"] == "walking" for e in lines) and queue:
+                await self._queue.clear_list(who, queue["id"])
+                steps.append({"op": "list", "id": queue["id"]})
+        elif group == "failed":
+            if any(e["group"] == "failed" for e in lines):
+                before = (await self._cleared(who)).get(channel_id)
+                await self._set_cleared(who, channel_id, _iso(self._now()))
+                steps.append({"op": "failed", "id": channel_id, "before": before})
+        else:
+            raise ValidationFailed("Only what waits on you, the walking list and the failures can be cleared.")
+        return {"removed": len([e for e in lines if e["group"] == group]) if steps else 0, "undo": steps}
+
+    async def undo(self, who: Who, steps: list[dict[str, Any]]) -> dict[str, Any]:
+        """Puts back what a removal or a clear took off. Only the steps this service made are understood; anything else is refused."""
+        put = 0
+        for step in steps:
+            op, id_ = step.get("op"), str(step.get("id") or "")
+            if op == "proposal":
+                p = await self._proposals.get(who.user_id, id_)
+                if p is not None and p.status == "dropped":
+                    p.status, p.decided_at = "pending", None
+                    await self._proposals.save(p)
+                    put += 1
+            elif op == "plan":
+                plan = await self._plans.get(who.user_id, id_)
+                if plan is not None and plan.status == "dismissed":
+                    plan.status, plan.decided_at = "proposed", None
+                    await self._plans.save(plan)
+                    put += 1
+            elif op == "alert":
+                a = await self._alerts.get(id_)
+                if a is not None and a.user_id == who.user_id and a.status == "handled":
+                    a.status, a.updated_at = "open", self._now()
+                    await self._alerts.save(a)
+                    put += 1
+            elif op == "walking":
+                queue_id, _, ref = id_.partition(":")
+                await self._queue.restore_entry(who, queue_id, ref)
+                put += 1
+            elif op == "list":
+                await self._queue.reopen_list(who, id_)
+                put += 1
+            elif op == "failed":
+                before = step.get("before")
+                await self._set_cleared(who, id_, before if isinstance(before, str) else None)
+                put += 1
+            else:
+                raise ValidationFailed("That can't be put back.")
+        return {"restored": put}

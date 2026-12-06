@@ -166,7 +166,7 @@ def build_campaigns(app: FastAPI, session: AsyncSession) -> CampaignService:
 def build_bot_desk(app: FastAPI, session: AsyncSession) -> BotDeskService:
     s = app.state
     _, channels = build_services(app, session)
-    return BotDeskService(channels, SqlProposalRepository(session), SqlDayPlanRepository(session), SqlAlertRepository(session), s.deliveries, build_day_plans(app, session), channels.queue_actions.view, lambda: s.clock())
+    return BotDeskService(channels, SqlProposalRepository(session), SqlDayPlanRepository(session), SqlAlertRepository(session), s.deliveries, build_day_plans(app, session), channels.queue_actions, SqlSettingsRepository(session, s.box), lambda: s.clock())
 
 
 def build_proposals(app: FastAPI, session: AsyncSession) -> ProposalService:

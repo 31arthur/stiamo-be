@@ -15,6 +15,8 @@ from datetime import UTC, date, datetime
 from typing import Any
 from zoneinfo import ZoneInfo
 
+from stiamo_common.errors import Conflict, NotFound
+
 from app.application.actions import ZONE, ActionService
 from app.application.services import Who
 from app.domain.actionitems import EMOJI, ActionItem, pick, queue_order, resolve_day
@@ -619,6 +621,41 @@ class QueueService:
             q["status"] = "paused"
         await self._save(who, q)
         return True
+
+    # --- the owner steering the list from the app (the bot desk) -------------------------------------------------------------------------------
+
+    async def drop_entry(self, who: Who, queue_id: str, ref: str) -> None:
+        """Takes one thing off the list in force without touching the thing itself: it is simply not walked any more."""
+        q = await self.current(who)
+        e = next((e for e in (q["entries"] if q else []) if e["ref"] == ref and e["state"] in (PENDING, SHOWN)), None)
+        if q is None or q["id"] != queue_id or e is None:
+            raise NotFound("That one is no longer on the list.")
+        e["state"] = GONE
+        await self._save(who, q)
+
+    async def restore_entry(self, who: Who, queue_id: str, ref: str) -> None:
+        q = await self._repo.queue(who.user_id, queue_id)
+        e = next((e for e in (q["entries"] if q else []) if e["ref"] == ref and e["state"] == GONE), None)
+        if q is None or e is None:
+            raise NotFound("That one can't be put back.")
+        e["state"] = PENDING
+        await self._save(who, q)
+
+    async def clear_list(self, who: Who, queue_id: str) -> int:
+        """Sets the whole list in force aside. Returns how many things were left on it."""
+        q = await self.current(who)
+        if q is None or q["id"] != queue_id:
+            raise NotFound("That list is no longer in force.")
+        return await self._retire(who, q, "cleared")
+
+    async def reopen_list(self, who: Who, queue_id: str) -> None:
+        q = await self._repo.queue(who.user_id, queue_id)
+        if q is None or q["status"] != "cleared":
+            raise NotFound("That list can't be put back.")
+        if await self.current(who) is not None:
+            raise Conflict("A newer list has started, so the old one can't be put back.")
+        q["status"] = "paused"
+        await self._save(who, q)
 
     async def view(self, who: Who, token: str) -> dict[str, Any]:
         """The list in force, for the app: what it is, where it came from, where it is, and what is next."""
