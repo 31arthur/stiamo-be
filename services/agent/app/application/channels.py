@@ -12,6 +12,7 @@ from stiamo_common.errors import Conflict, Forbidden, NotFound, ValidationFailed
 from app.application.availability import confirmation as availability_confirmation
 from app.application.conversations import NEW_THREAD, ConversationService
 from app.application.dayplans import approval_text
+from app.application.progress import Progress, watching
 from app.application.ports import AccessTokens, Channel, ChannelRepository, TelegramApi, TwilioApi
 from app.application.proposals import ProposalService, verdict_of
 from app.application.runner import AgentRun
@@ -21,6 +22,7 @@ from app.domain.botdesk import route
 from app.domain.dial import call_rows
 from app.domain.llm import AiError
 from app.domain.orchestrator import ORCHESTRATOR_ID
+from app.domain.planbrief import SECTION_CODES
 from app.domain.phone import Style, Writer, render
 from app.infrastructure.messaging import TELEGRAM_MAX, WHATSAPP_MAX, as_whatsapp, clip
 
@@ -66,6 +68,10 @@ PRESS_ACKS = {
     "aq:g": "Carrying on…",
     "pl:r": "One moment…",
     "pl:a": "Putting it on your planner…",
+    "pl:cal": "Asking Calendar…",
+    "pl:doe": "Asking Doer…",
+    "pl:inb": "Asking Inbox…",
+    "pl:peo": "Asking People…",
     "pl:x": "Dropping the plan…",
     "rm:d": "Marking it done…",
     "rm:s": "Setting the next reminder…",
@@ -630,11 +636,23 @@ class ChannelService:
                     await self._tg.send_message(token, chat, body, buttons=buttons)
                     return
             await self._tg.send_typing(token, chat)
-            reply = await self._answer(c, str(chat), text, "Telegram", TELEGRAM_MAX, "telegram")
-            if isinstance(reply, tuple):
-                await self._tg.send_message(token, chat, reply[0], buttons=reply[1])  # a question with buttons
+            holder: list[int | None] = []  # the "⏳ Asking Calendar and Inbox…" message, when Chittu asked the team: it becomes the answer
+
+            async def show(line: str) -> None:
+                if holder and holder[0] is not None:
+                    await self._tg.edit_message(token, chat, holder[0], line)
+                else:
+                    holder[:] = [await self._tg.send_message(token, chat, line)]
+
+            with watching(Progress(show)):
+                reply = await self._answer(c, str(chat), text, "Telegram", TELEGRAM_MAX, "telegram")
+            body, buttons = reply if isinstance(reply, tuple) else (reply, None)
+            if holder and holder[0] is not None:
+                await self._settle(token, chat, holder[0], body, buttons, html=not isinstance(reply, tuple))
+            elif buttons:
+                await self._tg.send_message(token, chat, body, buttons=buttons)  # a question with buttons
             else:
-                await self._tg.send_message(token, chat, reply, html=True)
+                await self._tg.send_message(token, chat, body, html=True)
         except Exception:  # noqa: BLE001
             log.exception("telegram update failed for channel %s", c.id)
 
@@ -724,6 +742,8 @@ class ChannelService:
             day, blocks = await self.plan_actions.blocks_of(who, rest)
             out = await self.queue_actions.review_schedule(who, access, day, blocks, channel_id=c.id)
             return QUIET if out.get("started") else "There is nothing in that plan to go through."
+        if kind == "pl" and action in SECTION_CODES and self.plan_actions is not None:  # a section of a plan from briefs: that one of the team is asked about the day (the plan's buttons stay)
+            return format_reply(await self.plan_actions.section(who, access, action, rest), TELEGRAM_MAX, "telegram"), None, True
         if kind == "pl" and self.plan_actions is not None:
             await self._strip(token, chat, message)
             if action == "a":

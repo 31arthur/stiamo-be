@@ -20,6 +20,10 @@ Style = Literal["telegram", "whatsapp", "plain"]
 SECTION_ICONS = {"fixed": "📌", "prepare": "📂", "calls": "📞", "work": "✅", "push": "🎯", "attention": "⚠️", "later": "🔭"}
 #: How many things a section shows on a phone; the rest are counted, and are in the app.
 SECTION_MAX = {"fixed": 4, "prepare": 3, "calls": 4, "work": 5, "push": 2, "attention": 2, "later": 2}
+#: A plan made from the team's briefs says who each thing is from: its sections are the team's, in this order (see domain/planbrief.py).
+SOURCE_ICONS = {"Calendar": "📅", "Doer": "✅", "People": "👥", "Inbox": "✉️"}
+SECTION_ICONS.update({f"by:{n}": i for n, i in SOURCE_ICONS.items()})
+SECTION_MAX.update({"by:Calendar": 5, "by:Doer": 6, "by:People": 4, "by:Inbox": 3})
 #: Free time shorter than this isn't worth listing, and only this many windows are.
 FREE_MIN, FREE_MAX = 30, 2
 TYPE_ICONS = {"hearing": "⚖️", "meeting": "🤝", "task": "☑️", "calendar": "🗓️"}
@@ -198,6 +202,24 @@ def _merge(sections: list[dict[str, Any]]) -> list[dict[str, Any]]:
     return out
 
 
+def by_source(sections: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """The sections of a plan from briefs, regrouped by who each thing is from (Calendar, Doer, People, Inbox), the team's own order; a section nobody has anything in is
+    left out. Sections of an older plan (no thing says who it is from) are returned as they are."""
+    if not any(it.get("by") for s in sections for it in s.get("items", [])):
+        return sections
+    out: list[dict[str, Any]] = []
+    rest: list[dict[str, Any]] = []
+    for name in SOURCE_ICONS:
+        items = [it for s in sections for it in s.get("items", []) if it.get("by") == name]
+        if items:
+            out.append({"kind": f"by:{name}", "title": name, "items": items})
+    for s in sections:  # whatever doesn't say (or says someone else) keeps its place after them
+        loose = [it for it in s.get("items", []) if it.get("by") not in SOURCE_ICONS]
+        if loose:
+            rest.append({**s, "items": loose})
+    return [*out, *rest]
+
+
 def _section(s: dict[str, Any], w: Writer, day: str) -> str:
     kind = str(s.get("kind"))
     title = clip(str(s.get("title") or SECTION_TITLES.get(kind, "")), 28)
@@ -260,7 +282,7 @@ def render(answer: str, found: list[dict[str, Any]], limit: int, agent: str | No
         lead = say or (w.text(str(briefing["summary"])) if briefing.get("summary") else "")
         if lead and (not headline or (len(lead) <= 140 and not _similar(lead, headline))):
             blocks.append((lead, False))
-        for s in _merge(briefing.get("sections", [])):
+        for s in by_source(_merge(briefing.get("sections", []))):
             if s.get("items"):
                 blocks.append((_section(s, w, day), True))
         if _free(briefing, w):

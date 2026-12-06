@@ -29,7 +29,7 @@ from app.domain.dayplan import (
 )
 from app.domain.dial import phone_text
 from app.domain.llm import AiError
-from app.domain.planbrief import PLAN_DAY
+from app.domain.planbrief import PLAN_DAY, SECTION_ASKS, SECTION_CODES, SECTION_ICONS, plan_sources
 from app.domain.mailwatch import NAMES
 from app.domain.phone import Style, render
 
@@ -59,9 +59,12 @@ def chittu_settings(raw: dict[str, Any] | None) -> dict[str, Any]:
     return {"enabled": c.get("enabled", True) is not False, "morning": c.get("morning") or "06:00", "night": c.get("night") or DEFAULT_TIME, "remindAfter": after if isinstance(after, int) and 0 <= after <= 240 else 45, "name": " ".join(str(c.get("name") or "").split())[:40], "fullName": " ".join(str(c.get("fullName") or "").split())[:80]}
 
 
-def plan_buttons(plan_id: str) -> list[list[dict[str, str]]]:
-    """Under a day plan on the phone: approve it (books the times, and Google's calendar gets them too) or drop it. 64 bytes is Telegram's limit."""
-    return [[{"text": "🔎 Block by block", "callback_data": f"pl:r:{plan_id}"}], [{"text": "✅ Approve", "callback_data": f"pl:a:{plan_id}"}, {"text": "✖️ Not this", "callback_data": f"pl:x:{plan_id}"}]]
+def plan_buttons(plan_id: str, sources: tuple[str, ...] | list[str] = ()) -> list[list[dict[str, str]]]:
+    """Under a day plan on the phone: approve it (books the times, and Google's calendar gets them too) or drop it. 64 bytes is Telegram's limit.
+    A plan made from the team's briefs also has a button for each of them that has something in it: a press asks that one about the day."""
+    code = {name: c for c, name in SECTION_CODES.items()}
+    ask = [{"text": f"{SECTION_ICONS[s]} {s}", "callback_data": f"pl:{code[s]}:{plan_id}"} for s in sources if s in code]
+    return [*([ask] if ask else []), [{"text": "🔎 Block by block", "callback_data": f"pl:r:{plan_id}"}], [{"text": "✅ Approve", "callback_data": f"pl:a:{plan_id}"}, {"text": "✖️ Not this", "callback_data": f"pl:x:{plan_id}"}]]
 
 
 def approval_text(out: dict[str, Any]) -> str:
@@ -240,7 +243,7 @@ class DayPlanService:
         await self._plans.save(plan)
         if announce and self._announce and (await self.settings(who))["channels"]:
             try:
-                await self._announce(who, self._message(plan), workspace, plan.id, [b for b in plan.blocks if b["kind"] == "followUp"])
+                await self._announce(who, self._message(plan), workspace, plan.id, [b for b in plan.blocks if b["kind"] == "followUp"], plan_sources(plan.card))
             except Exception:  # noqa: BLE001  telling a phone must never undo a plan that was made
                 log.exception("could not send the plan for %s", day)
         return self._view(plan)
@@ -302,6 +305,15 @@ class DayPlanService:
         day = tomorrow_in(self._now(), (await self.settings(who))["timezone"])
         own = lambda r: is_open(r) and r.get("workspace", workspace) == workspace  # noqa: E731
         return any(own(r) for r in (*tasks, *follow_ups)) or any(own(m) for m in meetings_on(day, meetings)) or (workspace == "sb" and bool(hearings_on(day, hearings)))
+
+    async def section(self, who: Who, token: str, code: str, plan_id: str) -> Any:
+        """A section's button was pressed: that one of the team is asked about the plan's day (as a run of its own, scoped to the plan's workspace), and its run comes back."""
+        p = await self._mine(who, plan_id)
+        name = SECTION_CODES.get(code)
+        if name is None:
+            raise ValidationFailed("That button is from an older message and doesn't work any more.")
+        agent_id, question = SECTION_ASKS[name]
+        return await self._agent.chat(who, token, agent_id, question.format(day=f"{day_label(p.day)} ({p.day})"), [], "Telegram", trigger="telegram", workspace=p.workspace or None)
 
     @staticmethod
     def _message(p: DayPlan) -> Callable[[Style, int], str]:
