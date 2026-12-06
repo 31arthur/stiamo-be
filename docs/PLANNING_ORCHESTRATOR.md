@@ -1,6 +1,6 @@
 # Chittu, the planning orchestrator, and its sub-agents
 
-Status: phases 1 to 4 built (below); phase 5 not yet. Written 6 Dec 2026. Decided with the owner: the planning agent **replaces the Assistant** as the one bot; the redesign covers **the agent pages, the app shell and the Telegram messages**.
+Status: all five phases built (below). The switch is off by default: nothing changes until Chittu is turned on (Agents page). Written 6 Dec 2026. Decided with the owner: the planning agent **replaces the Assistant** as the one bot; the redesign covers **the agent pages, the app shell and the Telegram messages**.
 
 ## 1. Where we are
 
@@ -136,6 +136,13 @@ Each phase ships on its own, behind the existing behaviour, and is merged only w
 - **Section buttons:** a plan from briefs gets a row of buttons, one for each of the team that has something in it: `pl:cal:<plan>`, `pl:doe:`, `pl:inb:`, `pl:peo:`. A press asks that sub-agent about the plan's day (`DayPlanService.section`, a run of its own scoped to the plan's workspace) and the answer arrives in the message that said it was asking; the plan's own buttons stay (approve, drop, block by block are `pl:a`, `pl:x`, `pl:r` as before, so older messages still work).
 - **Waiting:** when Chittu asks the team on Telegram, the chat gets "⏳ Asking Calendar…" at once, changed in place to "Asking Calendar and Inbox…" as more are asked, and that same message becomes the answer (`application/progress.py`: the turn tells whoever is watching through a context variable, so the turn knows nothing of Telegram). A message about one thing, answered by one sub-agent with no delegation, has no waiting message. Failing to say who is being asked never fails the turn.
 - **Not yet:** Chittu's morning and night messages and the one-thing-at-a-time list are not in sections (they are not plans); the section buttons are on Telegram only (WhatsApp has no buttons); the progress line is not shown on the web (the web app already shows the run as it is made).
+
+## 7e. Phase 5, as built (web app, `stiamo` repo)
+
+- **Day is home:** every workspace now opens on `/today` (including All; the all-workspaces overview is still under Work). The Day opens with **Chittu's brief** (`agents/ChittuBrief.tsx`): the day's ritual strip (must-dos, capacity) on today, and the day's plan for the workspace you are in (the one waiting for your yes first), whose sections say which of Calendar, Doer, People and Inbox each thing is from. A plan from briefs shows a count per source under the headline, a source tag on each item, and "Didn't see Inbox" when a brief could not be read. A plan the older planner made looks as it did.
+- **Ask Chittu, on every page:** a one-line bar at the top of every page (not the Assistant, which is a page of its own) opens the answer in a sheet at the side, with its cards (`layout/AskChittu.tsx`); a follow-up goes in the same chat, "Open in Assistant" carries it on, and it is the same chat as the Assistant's, not a second one.
+- **Bots:** the page opens with **Chittu and the team** (`bots/ChittuDesk.tsx`): whether Chittu answers, and for each of the team whether it may be asked, when it was last, and how many of its cards wait for your yes; the bot desks follow.
+- **Not yet:** the sidebar still lists Now before Day (the order is unchanged, only where the app opens); the Assistant page itself is unchanged and not folded into the ask sheet; looked at only as a build and unit tests, not yet by eye against the live backend; the old planner agent and its 3,000-word prompt are still there.
 
 ## 8. Risks and how they are held
 
