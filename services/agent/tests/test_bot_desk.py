@@ -70,3 +70,81 @@ async def test_what_a_bot_will_send_by_itself_is_on_its_desk_as_scheduled(rig):
 async def test_a_bot_that_is_not_yours_has_no_desk(rig):
     await telegram(rig)
     assert (await rig.client.get(f"{BOTS}/nope/queue", headers=headers())).status_code == 404
+
+
+async def desk(rig, c):
+    return (await rig.client.get(f"{BOTS}/{c['id']}/queue", headers=headers())).json()["groups"]
+
+
+async def test_a_plan_taken_off_a_desk_is_closed_and_comes_back_on_undo(rig):
+    await planner_ready(rig)
+    own(rig)
+    general = await bot(rig, "123:abc", 555)
+    plan(rig, SB)
+    a = (await rig.client.post(f"{PLANS}/generate", json={"day": TOMORROW, "workspace": "sb"}, headers=headers())).json()
+    gone = await rig.client.post(f"{BOTS}/{general['id']}/remove", json={"kind": "plan", "id": a["id"]}, headers=headers())
+    assert gone.status_code == 200 and gone.json()["removed"] == 1
+    assert (await desk(rig, general))["waiting"] == []
+    assert next(p for p in (await rig.client.get(PLANS, headers=headers())).json()["plans"] if p["id"] == a["id"])["status"] == "dismissed"
+    again = await rig.client.post(f"{BOTS}/{general['id']}/remove", json={"kind": "plan", "id": a["id"]}, headers=headers())
+    assert again.status_code == 404  # not on the desk any more
+    back = await rig.client.post(f"{BOTS}/undo", json={"steps": gone.json()["undo"]}, headers=headers())
+    assert back.json() == {"restored": 1} and [e["id"] for e in (await desk(rig, general))["waiting"]] == [a["id"]]
+
+
+async def test_clearing_what_waits_closes_every_line_and_undo_puts_them_all_back(rig):
+    await planner_ready(rig)
+    own(rig)
+    general = await bot(rig, "123:abc", 555)
+    for ws, blocks in (("sb", SB), ("fsa", FSA)):
+        plan(rig, blocks)
+        await rig.client.post(f"{PLANS}/generate", json={"day": TOMORROW, "workspace": ws}, headers=headers())
+    assert len((await desk(rig, general))["waiting"]) == 2
+    cleared = (await rig.client.post(f"{BOTS}/{general['id']}/clear", json={"group": "waiting"}, headers=headers())).json()
+    assert cleared["removed"] == 2 and (await desk(rig, general))["waiting"] == []
+    await rig.client.post(f"{BOTS}/undo", json={"steps": cleared["undo"]}, headers=headers())
+    assert len((await desk(rig, general))["waiting"]) == 2
+    for bad in ("scheduled", "nonsense"):
+        assert (await rig.client.post(f"{BOTS}/{general['id']}/clear", json={"group": bad}, headers=headers())).status_code == 422
+
+
+async def test_failed_deliveries_are_marked_seen_per_bot_and_undo_shows_them_again(rig):
+    await planner_ready(rig)
+    general = await bot(rig, "123:abc", 555)
+    await rig.app.state.deliveries.add("u1", "message", "telegram", "@stiamo_bot", False, error="chat not found", summary="Good morning")
+    assert [e["title"] for e in (await desk(rig, general))["failed"]] == ["Good morning"]
+    cleared = (await rig.client.post(f"{BOTS}/{general['id']}/clear", json={"group": "failed"}, headers=headers())).json()
+    assert cleared["removed"] == 1 and (await desk(rig, general))["failed"] == []
+    await rig.client.post(f"{BOTS}/undo", json={"steps": cleared["undo"]}, headers=headers())
+    assert len((await desk(rig, general))["failed"]) == 1
+    # clearing is kept with the settings, and saving the evening plan's settings does not forget it
+    await rig.client.post(f"{BOTS}/{general['id']}/clear", json={"group": "failed"}, headers=headers())
+    await rig.client.put(f"{PLANS}/settings", json={"enabled": True, "time": "21:30", "timezone": "Asia/Kolkata", "channels": True}, headers=headers())
+    assert (await desk(rig, general))["failed"] == []
+
+
+async def test_a_list_cleared_from_the_desk_stops_being_walked_and_can_be_put_back(rig):
+    from app.presentation.deps import chittu_run
+
+    from .test_actions import WHO, fill
+    from .test_agent_api import connect
+
+    fill(rig)
+    await connect(rig)
+    general = await bot(rig, "123:abc", 555)
+    await chittu_run(rig.app, WHO, "morning")()
+    walking = (await desk(rig, general))["walking"]
+    assert len(walking) >= 2
+    one = await rig.client.post(f"{BOTS}/{general['id']}/remove", json={"kind": "walking", "id": walking[0]["id"]}, headers=headers())
+    assert one.status_code == 200 and len((await desk(rig, general))["walking"]) == len(walking) - 1
+    await rig.client.post(f"{BOTS}/undo", json={"steps": one.json()["undo"]}, headers=headers())
+    assert len((await desk(rig, general))["walking"]) == len(walking)
+    cleared = (await rig.client.post(f"{BOTS}/{general['id']}/clear", json={"group": "walking"}, headers=headers())).json()
+    assert cleared["removed"] == len(walking) and (await desk(rig, general))["walking"] == []
+    await rig.client.post(f"{BOTS}/undo", json={"steps": cleared["undo"]}, headers=headers())
+    assert len((await desk(rig, general))["walking"]) == len(walking)
+
+
+async def test_undo_refuses_what_the_desk_did_not_do(rig):
+    await telegram(rig)
+    assert (await rig.client.post(f"{BOTS}/undo", json={"steps": [{"op": "delete-everything", "id": "x"}]}, headers=headers())).status_code == 422
