@@ -88,7 +88,7 @@ Skills are the tool packs a bot may use, each with a "try it" that runs the exis
 2. Shell: six places, same in every workspace, workspace profile instead of page toggles; merge Tasks, Follow-ups and Meetings list pages into Now filters; merge Today and Calendar into Day.
 3. Bot desk, read-only: list bots and show their queues from the four sources. (Built: `GET /v1/agent/bots`, `GET /v1/agent/bots/{id}/queue`, Bots > Desks. Availability questions are not on a desk yet.)
 4. Bot desk, editing: remove, snooze, move, clear, undo. (Built: remove a line, clear waiting / walking list / failed, undo, all through `POST /v1/agent/bots/{id}/remove | clear` and `/v1/agent/bots/undo`. A removal closes the line where it lives and never the thing it was about. Not built: snooze, move to another bot, skip next scheduled send, move up in the walking list.)
-5. Rituals: start and close of day, capacity bar, carry rule, weekly review.
+5. Rituals: start and close of day, capacity bar, carry rule, weekly review. (Built: `GET /v1/agent/day`, `POST /v1/agent/day/start | close`, `GET /v1/agent/day/review`, table `day_rituals` (migration 0028); `carried` on every action item (times pushed to another day plus days overdue, an undone push does not count); `POST /v1/agent/action-items/{ref}/hand-over` and `POST /v1/agent/action-items/bulk`. Now page: ritual strip with capacity bar, a Decide section for anything put off 3 times or more, and the Now > The week page. Not built: the carry rule is not enforced on Telegram or in bulk moves, only in the app; capacity does not yet change the default day for new items.)
 6. Teaching: removal reasons, proposed rules, taught rules tab, scorecard.
 
 Each step ships on its own and leaves the app working.

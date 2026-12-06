@@ -478,3 +478,22 @@ class CampaignMemberModel(Base):
     note: Mapped[str] = mapped_column(Text, default="")
 
     __table_args__ = (UniqueConstraint("campaign_id", "contact_key", name="uq_campaign_member"), Index("ix_campaign_members_campaign", "campaign_id", "state"), Index("ix_campaign_members_token", "token"))
+
+
+class DayRitualModel(Base):
+    """One day as the owner kept it: when it was started and what had to happen, when it was closed and how it went."""
+
+    __tablename__ = "day_rituals"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    user_id: Mapped[str] = mapped_column(String(36))
+    day: Mapped[str] = mapped_column(String(10))
+    started_at: Mapped[datetime | None] = mapped_column(UTCDateTime)
+    closed_at: Mapped[datetime | None] = mapped_column(UTCDateTime)
+    #: The refs chosen to happen today (at most three).
+    must_do: Mapped[list[str]] = mapped_column(Json, default=list)
+    #: How the day went when it was closed: {done, mustDone, carried, planned}.
+    summary: Mapped[dict[str, Any]] = mapped_column(Json, default=dict)
+
+    __table_args__ = (UniqueConstraint("user_id", "day", name="uq_day_rituals_day"),)
+
