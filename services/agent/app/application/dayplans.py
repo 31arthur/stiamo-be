@@ -12,8 +12,10 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 from stiamo_common.errors import Conflict, NotFound, ValidationFailed
 
 from app.application.availdata import AvailabilityData
+from app.application.planbrief import attribution, briefs, card_of, plan_from
 from app.application.ports import DataGateway, DayPlan, DayPlanRepository, SettingsRepository, UserSettings
-from app.application.services import AgentService, Who
+from app.application.scope import PlannerData
+from app.application.services import AgentService, Memo, Who
 from app.domain.agents import WORKSPACES
 from app.domain.dayplan import (
     busy_blocks,
@@ -27,6 +29,7 @@ from app.domain.dayplan import (
 )
 from app.domain.dial import phone_text
 from app.domain.llm import AiError
+from app.domain.planbrief import PLAN_DAY
 from app.domain.mailwatch import NAMES
 from app.domain.phone import Style, render
 
@@ -224,12 +227,16 @@ class DayPlanService:
         existing = await self._plans.for_day(who.user_id, day, workspace)
         if existing and existing.status == "applied" and not force:
             raise Conflict("That day's plan was already approved. Ask for a new one to replace it.")
-        scope = " for the " + NAMES.get(workspace, workspace) + " workspace only: plan its tasks and calls, around everything else already on the day" if workspace else ""
-        run = await self._agent.chat(who, token, PLANNER, f"Plan {day}{scope}. Give me the briefing, and propose the schedule for the work that fits.", channel="the evening plan", trigger=trigger, plan_for=workspace or None)
-        schedule = next((f for f in reversed(run.found) if f.get("kind") == "schedule" and f.get("date") == day), None)
-        blocks = [{k: b[k] for k in ("kind", "id", "title", "start", "duration", "contact") if k in b} for b in (schedule or {}).get("blocks", [])]
-        card = next((f for f in reversed(run.found) if f.get("kind") == "briefing" and f.get("date") == day), None)
-        plan = DayPlan(existing.id if existing else str(uuid.uuid4()), who.user_id, day, "proposed", run.answer or "", blocks, None, trigger, existing.created_at if existing else self._now(), card=card, workspace=workspace)
+        if await self._agent.orchestrator_on(who):  # Chittu's team gives briefs and the day is placed from them (see application/planbrief.py)
+            blocks, card, answer = await self._from_briefs(who, token, day, workspace)
+        else:
+            scope = " for the " + NAMES.get(workspace, workspace) + " workspace only: plan its tasks and calls, around everything else already on the day" if workspace else ""
+            run = await self._agent.chat(who, token, PLANNER, f"Plan {day}{scope}. Give me the briefing, and propose the schedule for the work that fits.", channel="the evening plan", trigger=trigger, plan_for=workspace or None)
+            schedule = next((f for f in reversed(run.found) if f.get("kind") == "schedule" and f.get("date") == day), None)
+            blocks = [{k: b[k] for k in ("kind", "id", "title", "start", "duration", "contact") if k in b} for b in (schedule or {}).get("blocks", [])]
+            card = next((f for f in reversed(run.found) if f.get("kind") == "briefing" and f.get("date") == day), None)
+            answer = run.answer or ""
+        plan = DayPlan(existing.id if existing else str(uuid.uuid4()), who.user_id, day, "proposed", answer, blocks, None, trigger, existing.created_at if existing else self._now(), card=card, workspace=workspace)
         await self._plans.save(plan)
         if announce and self._announce and (await self.settings(who))["channels"]:
             try:
@@ -237,6 +244,19 @@ class DayPlanService:
             except Exception:  # noqa: BLE001  telling a phone must never undo a plan that was made
                 log.exception("could not send the plan for %s", day)
         return self._view(plan)
+
+    async def _from_briefs(self, who: Who, token: str, day: str, workspace: str) -> tuple[list[dict[str, Any]], dict[str, Any], str]:
+        """The day placed from the team's briefs: the blocks (each with why and who asked for it), the briefing card, and the words that say who saw what."""
+        s = await self._settings.get(who.user_id) or UserSettings(who.user_id)
+        data: DataGateway = AvailabilityData(Memo(self._data(token)), s.availability)  # events marked with what the person said about their time in them
+        if workspace:
+            data = PlannerData(data, workspace)  # that workspace's own work, around the rest of the day as bare busy time
+        brief = await briefs(data, self._agent.actions, who, token, day, workspace)
+        plan, how = await plan_from(brief, self._agent.job_runners(s)(PLAN_DAY.name))
+        log.info("plan for %s (%s) made by %s in %d attempt(s)", day, workspace or "everything", how["by"], how["attempts"])
+        card = await card_of(data, brief, plan, day)
+        text = "\n".join([plan["headline"], plan.get("summary") or "", "", *attribution(brief, plan)]).strip()
+        return plan["blocks"], card, text
 
     async def evening(self, who: Who, token: str) -> list[dict[str, Any]]:
         """The evening run: each chosen workspace plans tomorrow (one across everything when none is chosen), and each plan goes to that
