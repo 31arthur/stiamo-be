@@ -683,6 +683,10 @@ class ProposalRepository(ABC):
         """Everything an agent proposed that is still waiting, in any chat or the app, newest first."""
 
     @abstractmethod
+    async def since(self, user_id: str, since: datetime, channel_id: str) -> list[Proposal]:
+        """Everything proposed in one chat since a time, whatever became of it."""
+
+    @abstractmethod
     async def save(self, p: Proposal) -> None: ...
 
 

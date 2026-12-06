@@ -28,6 +28,8 @@ from app.application.mailwatch import MailWatchService
 from app.application.proposals import ProposalService
 from app.application.reminders import ReminderActions, ReminderService
 from app.application.services import AgentService, Who
+from app.application.teaching import TeachingService
+from app.infrastructure.db.teaching import SqlTeachingRepository
 from app.application.voicenotes import VoiceNotes
 from app.application.workflows import WorkflowService
 from app.config import get_settings
@@ -105,7 +107,10 @@ def build_services(app: FastAPI, session: AsyncSession) -> tuple[AgentService, C
     agent.raise_alert = lambda who, token, **kw: box[0].alerts.raise_alert(who, token, **kw)
     agent.send_telegram = lambda who, workspace, channel_id, chat, text: box[0].send_with(who, workspace, channel_id, chat, text)
     agent.ask_phone = lambda who, workspace, text, buttons: box[0].tell(who, workspace, text, buttons=buttons)
-    channels = ChannelService(SqlChannelRepository(session, s.box), agent, s.telegram, s.twilio, s.tokens, public_url=s.settings.public_url, pairing_minutes=s.settings.pairing_minutes, memory=s.chat_memory, proposals=build_proposals(app, session), conversations=ConversationService(SqlConversationRepository(session), agent, SqlProposalRepository(session)))
+    conversations = ConversationService(SqlConversationRepository(session), agent, SqlProposalRepository(session))
+    teaching = TeachingService(SqlTeachingRepository(session), SqlProposalRepository(session), lambda: s.clock())
+    conversations.taught = teaching.prompt
+    channels = ChannelService(SqlChannelRepository(session, s.box), agent, s.telegram, s.twilio, s.tokens, public_url=s.settings.public_url, pairing_minutes=s.settings.pairing_minutes, memory=s.chat_memory, proposals=build_proposals(app, session), conversations=conversations)
     box.append(channels)
     channels.deliveries = s.deliveries
     channels.app_url = s.settings.app_url
@@ -144,6 +149,7 @@ def build_services(app: FastAPI, session: AsyncSession) -> tuple[AgentService, C
     channels.editor_actions = EditorService(SqlSettingsRepository(session, s.box), s.data_factory, s.llm_factory, lambda who, text, workspace, buttons: channels.announce_plan(who, text, workspace, buttons), lambda: s.clock())
     channels.voice_notes = VoiceNotes(SqlSettingsRepository(session, s.box), s.voice)
     channels.alerts = AlertService(SqlAlertRepository(session), SqlSettingsRepository(session, s.box), s.llm_factory, s.data_factory, s.tokens, channels, app_url=s.settings.app_url, clock_now=lambda: s.clock(), caller=s.caller, calls=s.alert_calls, deliveries=s.deliveries)
+    channels.alerts.muted = teaching.is_muted
     async def settle_mail_item(who, token, workflow_id, item_id, action):
         """The action item kept for a mail (see ActionService.record_mail) is done, or cancelled, when the mail is handled or trashed from the phone."""
         iid = str(uuid.uuid5(uuid.NAMESPACE_URL, f"{who.user_id}|{workflow_id}|{item_id}"))
@@ -166,7 +172,11 @@ def build_campaigns(app: FastAPI, session: AsyncSession) -> CampaignService:
 def build_bot_desk(app: FastAPI, session: AsyncSession) -> BotDeskService:
     s = app.state
     _, channels = build_services(app, session)
-    return BotDeskService(channels, SqlProposalRepository(session), SqlDayPlanRepository(session), SqlAlertRepository(session), s.deliveries, build_day_plans(app, session), channels.queue_actions, SqlSettingsRepository(session, s.box), lambda: s.clock())
+    return BotDeskService(channels, SqlProposalRepository(session), SqlDayPlanRepository(session), SqlAlertRepository(session), s.deliveries, build_day_plans(app, session), channels.queue_actions, SqlSettingsRepository(session, s.box), TeachingService(SqlTeachingRepository(session), SqlProposalRepository(session), lambda: s.clock()), lambda: s.clock())
+
+
+def build_teaching(app: FastAPI, session: AsyncSession) -> TeachingService:
+    return TeachingService(SqlTeachingRepository(session), SqlProposalRepository(session), lambda: app.state.clock())
 
 
 def build_proposals(app: FastAPI, session: AsyncSession) -> ProposalService:

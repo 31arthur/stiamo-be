@@ -17,8 +17,10 @@ from app.application.channels import ChannelService
 from app.application.dayplans import DayPlanService, today_in
 from app.application.ports import AlertRepository, DayPlanRepository, DeliveryLog, ProposalRepository, SettingsRepository, UserSettings
 from app.application.queue import QueueService
+from app.application.teaching import TeachingService
 from app.application.services import Who
 from app.domain.botdesk import GROUPS, entry, route
+from app.domain.teaching import REASONS
 
 PROPOSAL_FRESH = timedelta(days=1)
 FAILED_SINCE = timedelta(hours=24)
@@ -40,9 +42,10 @@ class BotDeskService:
         day_plans: DayPlanService,
         queue: QueueService,
         settings: SettingsRepository,
+        teaching: TeachingService,
         now: Callable[[], datetime] = lambda: datetime.now(UTC),
     ) -> None:
-        self._channels, self._proposals, self._plans, self._alerts, self._deliveries, self._day_plans, self._queue, self._settings, self._now = channels, proposals, plans, alerts, deliveries, day_plans, queue, settings, now
+        self._channels, self._proposals, self._plans, self._alerts, self._deliveries, self._day_plans, self._queue, self._settings, self._teaching, self._now = channels, proposals, plans, alerts, deliveries, day_plans, queue, settings, teaching, now
 
     async def _bots(self, who: Who) -> list[dict[str, Any]]:
         out = []
@@ -124,10 +127,11 @@ class BotDeskService:
         bots = await self._bots(who)
         desks = await self._entries(who, token, bots)
         out = []
+        proposed = await self._teaching.proposed_counts(who)
         for b in bots:
             lines = desks[b["id"]]
             counts = {g: sum(1 for e in lines if e["group"] == g) for g in GROUPS}
-            out.append({**b, "scope": b["workspace"] or "all", "roleLabel": ROLE_LABEL.get(b["role"], b["role"]), "counts": counts, "total": counts["waiting"] + counts["walking"] + counts["failed"]})
+            out.append({**b, "scope": b["workspace"] or "all", "roleLabel": ROLE_LABEL.get(b["role"], b["role"]), "counts": counts, "total": counts["waiting"] + counts["walking"] + counts["failed"], "proposedRules": proposed.get(b["id"], 0)})
         return out
 
     async def desk(self, who: Who, token: str, channel_id: str) -> dict[str, Any]:
@@ -170,23 +174,40 @@ class BotDeskService:
             return {"op": "walking", "id": id_}
         raise ValidationFailed("That line can't be removed from here.")
 
-    async def remove(self, who: Who, token: str, channel_id: str, kind: str, id_: str) -> dict[str, Any]:
-        """Takes one line off a bot's desk."""
+    async def _sender(self, kind: str, id_: str, who: Who) -> str:
+        if kind != "alert":
+            return ""
+        a = await self._alerts.get(id_)
+        return (a.sender_address if a is not None and a.user_id == who.user_id else "") or ""
+
+    async def remove(self, who: Who, token: str, channel_id: str, kind: str, id_: str, reason: str | None = None) -> dict[str, Any]:
+        """Takes one line off a bot's desk. With a reason, the bot is taught from it, and may propose a rule."""
+        if reason is not None and reason not in REASONS:
+            raise ValidationFailed("Say why with one of: " + ", ".join(REASONS) + ".")
         line = next((e for e in (await self._entries(who, token, await self._bots(who))).get(channel_id, []) if e["kind"] == kind and e["id"] == id_), None)
         if line is None:
             raise NotFound("That is not on this bot's desk any more.")
-        return {"removed": 1, "title": line["title"], "undo": [await self._close(who, kind, id_)]}
+        sender = await self._sender(kind, id_, who)
+        undo = [await self._close(who, kind, id_)]
+        rule = await self._teaching.record(who, channel_id, {"kind": kind, "title": line["title"], "source": line["source"], "workspace": line["workspace"], "sender": sender}, reason) if reason else None
+        return {"removed": 1, "title": line["title"], "undo": undo, "proposedRule": rule}
 
-    async def clear(self, who: Who, token: str, channel_id: str, group: str) -> dict[str, Any]:
+    async def clear(self, who: Who, token: str, channel_id: str, group: str, reason: str | None = None) -> dict[str, Any]:
         """Clears a whole group from a bot's desk: what waits on you is closed line by line, the walking list is set aside, failures are marked as seen."""
         bots = await self._bots(who)
         if all(b["id"] != channel_id for b in bots):
             raise NotFound("No such bot.")
         lines = (await self._entries(who, token, bots))[channel_id]
         steps: list[dict[str, Any]] = []
+        rule: dict[str, Any] | None = None
+        if reason is not None and reason not in REASONS:
+            raise ValidationFailed("Say why with one of: " + ", ".join(REASONS) + ".")
         if group == "waiting":
             for e in [e for e in lines if e["group"] == "waiting"]:
+                sender = await self._sender(e["kind"], e["id"], who)
                 steps.append(await self._close(who, e["kind"], e["id"]))
+                if reason:
+                    rule = await self._teaching.record(who, channel_id, {"kind": e["kind"], "title": e["title"], "source": e["source"], "workspace": e["workspace"], "sender": sender}, reason) or rule
         elif group == "walking":
             queue = (await self._queue.view(who, token)).get("queue")
             if any(e["group"] == "walking" for e in lines) and queue:
@@ -199,7 +220,7 @@ class BotDeskService:
                 steps.append({"op": "failed", "id": channel_id, "before": before})
         else:
             raise ValidationFailed("Only what waits on you, the walking list and the failures can be cleared.")
-        return {"removed": len([e for e in lines if e["group"] == group]) if steps else 0, "undo": steps}
+        return {"removed": len([e for e in lines if e["group"] == group]) if steps else 0, "undo": steps, "proposedRule": rule}
 
     async def undo(self, who: Who, steps: list[dict[str, Any]]) -> dict[str, Any]:
         """Puts back what a removal or a clear took off. Only the steps this service made are understood; anything else is refused."""

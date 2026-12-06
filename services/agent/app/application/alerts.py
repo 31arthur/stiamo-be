@@ -90,6 +90,8 @@ class AlertService:
         self._alerts, self._settings, self._llm, self._data, self._tokens, self._phone, self._app_url, self._now = alerts, settings, llm_factory, data_factory, tokens, phone, app_url, clock_now
         self._caller = caller
         self._deliveries = deliveries
+        #: Whether the owner has taught a bot to stay quiet about this sender in this workspace: (who, workspace, sender address) -> bool.
+        self.muted: Callable[[Who, str, str], Awaitable[bool]] | None = None
         #: When a call about a workspace's priority mail was last placed, shared by every request of this process.
         self._calls = calls if calls is not None else {}
 
@@ -125,6 +127,8 @@ class AlertService:
         if account:
             workspace = account.get("workspace") or workspace
             label = WORKSPACE_LABELS.get(workspace, workspace)
+        if not sample and self.muted is not None and await self.muted(who, workspace, sender_address):
+            return None  # the owner said never to ping about this sender (the mail itself is still on the To do list)
         from app.domain.themes import pick_theme
 
         theme = pick_theme(s.themes if s else [], sender_address, subject, str(analysis.get("summary") or ""))
