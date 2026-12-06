@@ -403,13 +403,23 @@ class AgentService:
         """Whether Chittu, the orchestrator, answers the conversations (off: the older assistant that picks one agent)."""
         return bool(((await self._load(who)).planner or {}).get("orchestrator", {}).get("enabled"))
 
-    async def set_orchestrator(self, who: Who, enabled: bool) -> bool:
+    async def orchestrator_off(self, who: Who) -> frozenset[str]:
+        """The sub-agents the owner has turned off: Chittu is not given a way to ask them, and a message about only them goes to Chittu, who says so."""
+        return frozenset(((await self._load(who)).planner or {}).get("orchestrator", {}).get("off") or [])
+
+    async def set_orchestrator(self, who: Who, enabled: bool | None = None, off: list[str] | None = None) -> bool:
+        """Turn Chittu on or off, and/or choose which of the team are off (None: leave as it is)."""
         s = await self._load(who)
         planner = dict(s.planner or {})
-        planner["orchestrator"] = {"enabled": bool(enabled)}
+        now = dict(planner.get("orchestrator") or {})
+        if enabled is not None:
+            now["enabled"] = bool(enabled)
+        if off is not None:
+            now["off"] = sorted(set(off))
+        planner["orchestrator"] = now
         s.planner = planner
         await self._repo.save(s)
-        return bool(enabled)
+        return bool(now.get("enabled"))
 
     async def jev_ready(self, who: Who) -> bool:
         """Whether the decision model is on and has what it needs to run."""
@@ -509,7 +519,8 @@ class AgentService:
         ctx = PackContext(data, today, decisions, decision.get("modelId") or DECISION_MODELS[0]["id"], lambda: self._waiting(who, scope), self._proposer(who, agent.id, channel_id), channel != "the evening plan", scope,
                           jobs=self.job_runners(s), actions=self.actions, who=who, token=token, actor="chittu" if agent.id == "daily-planner" else agent.id, queue=self.queue, channel=channel, channel_id=channel_id,
                           zone=where_is_the_owner(s.planner, datetime.now(UTC))[0], home=where_is_the_owner(s.planner, datetime.now(UTC))[1], set_zone=lambda zone, back: self.set_zone(who, zone, back), rapport=self.rapport, headlines=self.headlines,
-                          run_id=run_id, delegate=self._delegator(who, token, channel, channel_id, scope, run_id) if can_delegate and self.sub_chat is not None else None)
+                          run_id=run_id, delegate=self._delegator(who, token, channel, channel_id, scope, run_id) if can_delegate and self.sub_chat is not None else None,
+                          off=await self.orchestrator_off(who) if can_delegate else frozenset())
         tools: list[Tool] = []
         tool_packs: dict[str, str] = {}
         context: dict[str, Any] = {"today": today, "user": saved_name(s.planner) or who.name, "user_full": saved_full_name(s.planner) or saved_name(s.planner) or who.name, "channel": channel}
@@ -714,6 +725,8 @@ class AgentService:
         }
         if r.error:
             out["error"] = r.error
+        if r.parent_id:
+            out["parentId"] = r.parent_id  # asked by another agent (Chittu), not by the owner
         return out
 
     async def runs(self, who: Who, agent_id: str, limit: int = 30, before: str | None = None) -> dict[str, Any]:

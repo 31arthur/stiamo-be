@@ -192,3 +192,37 @@ async def test_the_older_assistant_is_unchanged_while_chittu_is_off(rig):
     turn = await say(rig, c["id"], "What is on tomorrow and do I owe anyone a call?")
     assert turn["agentId"] == "daily-planner" and turn["routedBy"] != "chittu"
     assert C and Message  # (the ids the older tests rely on are the ones that answered)
+
+
+# --- turning one of the team off, and the run as a tree ------------------------------------------------------------------------------------------
+
+
+async def test_a_sub_agent_turned_off_is_not_offered_and_a_message_about_only_it_goes_to_chittu(rig):
+    await chittu_on(rig)
+    state = (await rig.client.put(CH, json={"off": ["cases"]}, headers=headers())).json()
+    assert state["enabled"] is True and {t["agentId"]: t["on"] for t in state["team"]}["cases"] is False and sum(t["on"] for t in state["team"]) == 5  # the switch is left as it was
+    bad = await rig.client.put(CH, json={"off": ["librarian"]}, headers=headers())
+    assert bad.status_code == 422
+    c = await start(rig, "sb")
+    rig.script += [ChatResult("I can't look at hearings: Matters is turned off.")]
+    before = len(rig.llm_log)
+    turn = await say(rig, c["id"], "Which hearings are tomorrow in court?")
+    assert turn["agentId"] == CHITTU_ID and turn["routedBy"] == "chittu"
+    assert "ask_matters" not in rig.llm_log[before]["tools"] and "ask_doer" in rig.llm_log[before]["tools"]
+    again = (await rig.client.put(CH, json={"off": []}, headers=headers())).json()
+    assert all(t["on"] for t in again["team"])
+
+
+async def test_a_run_a_sub_agent_was_asked_for_says_who_asked_in_its_own_list(rig):
+    await chittu_on(rig)
+    c = await start(rig, "sb")
+    rig.script += [
+        ChatResult("", [ToolCall("a", "ask_calendar", {"request": "What is on tomorrow?"})]),
+        ChatResult("A hearing at 11:00."),
+        ChatResult("Tomorrow: a hearing at 11:00."),
+    ]
+    await say(rig, c["id"], "What is on my agenda tomorrow and what mail needs me?")
+    parent = (await rig.client.get("/v1/agent/agents/chittu/runs", headers=headers())).json()["items"][0]
+    assert "parentId" not in parent
+    child = (await rig.client.get("/v1/agent/agents/calendar/runs", headers=headers())).json()["items"][0]
+    assert child["parentId"] == parent["id"] and child["trigger"] == "delegated"

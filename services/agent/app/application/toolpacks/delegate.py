@@ -52,4 +52,4 @@ class DelegatePack(ToolPack):
                          {"type": "object", "properties": {"request": {"type": "string", "description": f"What to ask {name}, as a complete request."}, "workspace": WORKSPACE_ARG}, "required": ["request"]}),
                 lambda a, n=name: f"Asked {n}: {text(a.get('request'))[:80]}", run, parallel=True)
 
-        return [make(s.tool, s.agent_id, s.name, s.about) for s in SUB_AGENTS]
+        return [make(s.tool, s.agent_id, s.name, s.about) for s in SUB_AGENTS if s.agent_id not in ctx.off]
