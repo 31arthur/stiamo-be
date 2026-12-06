@@ -17,6 +17,7 @@ from stiamo_common.security import Principal, make_principal_dependency
 
 from app.application.alerts import AlertService
 from app.application.availability import AvailabilityService
+from app.application.botdesk import BotDeskService
 from app.application.channels import ChannelService
 from app.application.conversations import ConversationService
 from app.application.dayplans import DayPlanService, plan_buttons, planner_settings
@@ -160,6 +161,12 @@ def build_conversations(app: FastAPI, session: AsyncSession) -> ConversationServ
 def build_campaigns(app: FastAPI, session: AsyncSession) -> CampaignService:
     s = app.state
     return CampaignService(SqlCampaignRepository(session), s.link_preview.fetch, s.settings.public_url, lambda: s.clock())
+
+
+def build_bot_desk(app: FastAPI, session: AsyncSession) -> BotDeskService:
+    s = app.state
+    _, channels = build_services(app, session)
+    return BotDeskService(channels, SqlProposalRepository(session), SqlDayPlanRepository(session), SqlAlertRepository(session), s.deliveries, build_day_plans(app, session), channels.queue_actions.view, lambda: s.clock())
 
 
 def build_proposals(app: FastAPI, session: AsyncSession) -> ProposalService:
