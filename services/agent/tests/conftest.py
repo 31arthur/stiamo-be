@@ -317,7 +317,9 @@ class FakeTelegram(TelegramApi):
         self.edit_buttons_shown.append(buttons)
         entry = self.sent_ids.get(message_id)
         if entry is not None and any(e is entry for e in self.sent):  # the message now reads as the new words
-            self.sent[next(i for i, e in enumerate(self.sent) if e is entry)] = (chat_id, text)
+            now = (chat_id, text)
+            self.sent[next(i for i, e in enumerate(self.sent) if e is entry)] = now
+            self.sent_ids[message_id] = now  # (so the same message can be changed again)
 
     async def send_typing(self, token, chat_id):
         pass

@@ -1,6 +1,6 @@
 # Chittu, the planning orchestrator, and its sub-agents
 
-Status: phases 1 to 3 built (below); phases 4 and 5 not yet. Written 6 Dec 2026. Decided with the owner: the planning agent **replaces the Assistant** as the one bot; the redesign covers **the agent pages, the app shell and the Telegram messages**.
+Status: phases 1 to 4 built (below); phase 5 not yet. Written 6 Dec 2026. Decided with the owner: the planning agent **replaces the Assistant** as the one bot; the redesign covers **the agent pages, the app shell and the Telegram messages**.
 
 ## 1. Where we are
 
@@ -129,6 +129,13 @@ Each phase ships on its own, behind the existing behaviour, and is merged only w
 - **Runs:** a run a sub-agent was asked for carries `parentId` in its summary, so its own list says who asked; `GET /v1/agent/runs/{id}` already gave `parentId` and `children`.
 - **Web (stiamo repo):** the Agents page opens with **Chittu's card** (model, the on/off switch, link to its page) and **one lane per team member** (what it is for, last asked, runs and cost over 30 days, its model, a switch for whether Chittu may ask it, link to its own page); the team no longer repeats in the grid below. The run sheet shows **who asked** (link up) and **the team it asked**, side by side, each linking to its own run, marked "at the same time" when they overlapped. Trigger `delegated` reads "Asked by Chittu".
 - **Not yet:** Chittu's own workflow editor tab; the tree as a drawn timeline (it is cards in a grid, ordered by start); a lane's tools switchable from the lane (they are on each agent's own page); the page was type-checked, built and unit-tested, not yet looked at against the live backend.
+
+## 7d. Phase 4, as built
+
+- **The plan message is in the team's sections** (`domain/phone.by_source`): when the items of a plan's card say who they are from (a plan made from briefs), the message groups them as 📅 Calendar, ✅ Doer, 👥 People, ✉️ Inbox, in that order, each only when it has something; a note Doer left ("no room for…") sits under Doer. A plan the older planner made has no `by` and reads exactly as it did.
+- **Section buttons:** a plan from briefs gets a row of buttons, one for each of the team that has something in it: `pl:cal:<plan>`, `pl:doe:`, `pl:inb:`, `pl:peo:`. A press asks that sub-agent about the plan's day (`DayPlanService.section`, a run of its own scoped to the plan's workspace) and the answer arrives in the message that said it was asking; the plan's own buttons stay (approve, drop, block by block are `pl:a`, `pl:x`, `pl:r` as before, so older messages still work).
+- **Waiting:** when Chittu asks the team on Telegram, the chat gets "⏳ Asking Calendar…" at once, changed in place to "Asking Calendar and Inbox…" as more are asked, and that same message becomes the answer (`application/progress.py`: the turn tells whoever is watching through a context variable, so the turn knows nothing of Telegram). A message about one thing, answered by one sub-agent with no delegation, has no waiting message. Failing to say who is being asked never fails the turn.
+- **Not yet:** Chittu's morning and night messages and the one-thing-at-a-time list are not in sections (they are not plans); the section buttons are on Telegram only (WhatsApp has no buttons); the progress line is not shown on the web (the web app already shows the run as it is made).
 
 ## 8. Risks and how they are held
 

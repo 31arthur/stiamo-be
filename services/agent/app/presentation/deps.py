@@ -128,7 +128,7 @@ def build_services(app: FastAPI, session: AsyncSession) -> tuple[AgentService, C
     channels.deliveries = s.deliveries
     channels.app_url = s.settings.app_url
     channels.reminder_actions = ReminderActions(SqlSettingsRepository(session, s.box), s.data_factory, lambda: s.clock())
-    plans = DayPlanService(SqlDayPlanRepository(session), SqlSettingsRepository(session, s.box), agent, s.data_factory, lambda who, text, workspace, plan_id, calls=(): channels.announce_plan(who, text, workspace, plan_buttons(plan_id) + call_rows(s.settings.app_url, list(calls))))
+    plans = DayPlanService(SqlDayPlanRepository(session), SqlSettingsRepository(session, s.box), agent, s.data_factory, lambda who, text, workspace, plan_id, calls=(), sources=(): channels.announce_plan(who, text, workspace, plan_buttons(plan_id, sources) + call_rows(s.settings.app_url, list(calls))))
     channels.plan_actions = plans
     async def owner_name(who) -> str:
         row = await SqlSettingsRepository(session, s.box).get(who.user_id)
@@ -199,7 +199,7 @@ def build_proposals(app: FastAPI, session: AsyncSession) -> ProposalService:
 
 def build_day_plans(app: FastAPI, session: AsyncSession) -> DayPlanService:
     agent, channels = build_services(app, session)
-    svc = DayPlanService(SqlDayPlanRepository(session), SqlSettingsRepository(session, app.state.box), agent, app.state.data_factory, lambda who, text, workspace, plan_id, calls=(): channels.announce_plan(who, text, workspace, plan_buttons(plan_id) + call_rows(app.state.settings.app_url, list(calls))), clock_now=lambda: app.state.clock(), ask=channels.availability_actions.ask, editor=channels.editor_actions.evening)
+    svc = DayPlanService(SqlDayPlanRepository(session), SqlSettingsRepository(session, app.state.box), agent, app.state.data_factory, lambda who, text, workspace, plan_id, calls=(), sources=(): channels.announce_plan(who, text, workspace, plan_buttons(plan_id, sources) + call_rows(app.state.settings.app_url, list(calls))), clock_now=lambda: app.state.clock(), ask=channels.availability_actions.ask, editor=channels.editor_actions.evening)
     svc.muted = build_teaching(app, session).plan_muted
     return svc
 

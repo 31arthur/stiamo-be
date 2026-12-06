@@ -19,6 +19,16 @@ from app.domain.dayplan import DAY_END, DAY_START, check_blocks, clock
 #: Who said what, in the words people use for them.
 CALENDAR, DOER, INBOX, PEOPLE = "Calendar", "Doer", "Inbox", "People"
 SOURCES = (CALENDAR, DOER, INBOX, PEOPLE)
+#: The buttons under a plan from briefs: one for each of the team that has something in it. A press asks that one about the day (button data `pl:<code>:<plan id>`).
+SECTION_CODES = {"cal": CALENDAR, "doe": DOER, "inb": INBOX, "peo": PEOPLE}
+SECTION_ICONS = {CALENDAR: "📅", DOER: "✅", INBOX: "✉️", PEOPLE: "👥"}
+#: Who answers a section's button, and what it is asked ({day} is the plan's day).
+SECTION_ASKS = {
+    CALENDAR: ("calendar", "What is fixed on {day}, what is free, and does anything clash? Be brief."),
+    DOER: ("doer", "What is due on {day} or has been put off, and which of it is not in the plan yet? Be brief."),
+    INBOX: ("inbox", "Which mail needs me for {day}, and what does each want? Be brief."),
+    PEOPLE: ("people", "Which calls did I promise for {day}, to whom, and what should I say? Be brief."),
+}
 PRIORITY = {"urgent": 0, "high": 1, "normal": 2, "low": 3}
 DEFAULT_MINUTES = {"task": 30, "followUp": 15}
 #: A day plan places at most this many blocks, and a brief tells at most this much of each thing, so a long list can't fill the model's window.
@@ -187,3 +197,9 @@ PLAN_DAY = Job(
     ),),
     render=render, check=check, fallback=fallback_plan,
 )
+
+
+def plan_sources(card: dict[str, Any] | None) -> list[str]:
+    """Which of the team a plan's card has something from (the team's order): the sections its message can offer buttons for. Empty for a plan the older planner made."""
+    seen = {it.get("by") for s in (card or {}).get("sections", []) for it in s.get("items", [])}
+    return [s for s in SOURCES if s in seen]

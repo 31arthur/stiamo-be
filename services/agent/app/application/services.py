@@ -25,6 +25,7 @@ from app.application.ports import (
     Workflow,
     WorkflowRepository,
 )
+from app.application.progress import asking
 from app.application.registry import AgentRegistry
 from app.application.runner import AgentRun, Tool, run_agent
 from app.application.scope import PlannerData, ScopedData
@@ -33,6 +34,7 @@ from app.domain.chittu import saved_full_name, saved_name
 from app.domain.zones import where_is_the_owner, resolve_zone, HOME
 from app.application.toolpacks import PackContext
 from app.application.usage_totals import Bucket
+from app.domain.delegation import BY_AGENT
 from app.domain.agents import WORKSPACES, AgentDefinition, UnknownAgent, clean_workspaces
 from app.domain.llm import DECISION_MODELS, PROVIDER_IDS, THINKING_LEVELS, AiError, Message, ModelInfo, clamp_thinking
 from app.domain.prompt import Package, PromptConfig, build_package
@@ -701,6 +703,7 @@ class AgentService:
 
         async def ask(agent_id: str, request: str, workspace: str | None) -> AgentRun:
             assert self.sub_chat is not None
+            await asking(BY_AGENT[agent_id].name if agent_id in BY_AGENT else agent_id)  # whoever is waiting is told (a Telegram chat: "⏳ Asking Calendar…")
             return await self.sub_chat(who, token, agent_id, request, channel=channel, channel_id=channel_id, workspace=workspace or scope, parent_run_id=run_id)
 
         return ask
